@@ -71,6 +71,8 @@ jobs:
           engine="dist/electron/mac-arm64/Orbit.app/Contents/Resources/video-engine"
           test -x "$engine/orbit-focus-player"
           test -x "$engine/orbit-video-bridge"
+          /usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$engine/../../Info.plist"
+          node tests/video-route-smoke.js "$engine/orbit-video-bridge"
           if otool -L "$engine/orbit-video-bridge" | grep -E '/opt/homebrew|/usr/local'; then exit 1; fi
           "$engine/orbit-video-bridge" < /dev/null || test "$?" = 2
       - uses: actions/upload-artifact@v4

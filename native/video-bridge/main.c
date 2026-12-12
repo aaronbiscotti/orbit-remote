@@ -46,7 +46,10 @@ static void audio(char* data,int len){
 static void signalHandler(int sig){stopped=1;}
 static int readLine(char* p,size_t n){if(!fgets(p,(int)n,stdin))return 0;p[strcspn(p,"\r\n")]=0;return 1;}
 static int hex(const char* s,char* out){if(strlen(s)!=32)return 0;for(int i=0;i<16;i++){unsigned n;if(sscanf(s+2*i,"%2x",&n)!=1)return 0;out[i]=(char)n;}return 1;}
-int main(void){
+int checkVideoRoute(const char *address, const char *port);
+int main(int argc, char **argv){
+ if(argc==4 && strcmp(argv[1],"--check-route")==0)return checkVideoRoute(argv[2],argv[3]);
+ if(argc!=1)return 2;
  setvbuf(stdout,NULL,_IONBF,0);setvbuf(stderr,NULL,_IONBF,0);signal(SIGPIPE,SIG_IGN);signal(SIGTERM,signalHandler);signal(SIGINT,signalHandler);
  char host[256],version[128],gfe[128],url[2048],key[64],iv[64],opts[128];
  if(!readLine(host,sizeof(host))||!readLine(version,sizeof(version))||!readLine(gfe,sizeof(gfe))||!readLine(url,sizeof(url))||!readLine(key,sizeof(key))||!readLine(iv,sizeof(iv))||!readLine(opts,sizeof(opts)))return 2;

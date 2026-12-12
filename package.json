@@ -39,6 +39,9 @@
     "mac": {
       "icon": "electron/assets/icon.icns",
       "category": "public.app-category.utilities",
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "Orbit connects to your paired PC on your local network to stream video, audio, keyboard and mouse input."
+      },
       "target": [
         {
           "target": "dmg",

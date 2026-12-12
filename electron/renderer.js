@@ -560,7 +560,7 @@
       $('externalStreamStatus').textContent = spaces
         ? 'Open a monitor to make it live. The other keeps its last frame.'
         : 'Your desktop opens in a separate Moonlight window.';
-      $('currentStreamProfile').textContent = 'Requested ' + [requested.resolution, requested.fps + ' fps', requested.kbps / 1000 + ' Mbps', requested.codec].filter(Boolean).join(' · ');
+      $('currentStreamProfile').textContent = 'Requested ' + [requested.resolution, requested.fps + ' fps', requested.kbps / 1000 + ' Mbps', requested.codec, requested.route].filter(Boolean).join(' · ');
       $('nextStreamHint').classList.add('hidden');
       return;
     }

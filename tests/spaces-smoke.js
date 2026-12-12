@@ -33,6 +33,7 @@ app.on('browser-window-created', (_, win) => {
 async function run() {
   const transport = new VideoSession({ profile: { monitorMap: { 0: 1, 1: 0 } } });
   let starts = 0, selected, sequence = 0, timer;
+  transport.prepare = async () => {};
   transport.start = async () => {
     starts++;
     transport.emit('status', { type: 'connected' });

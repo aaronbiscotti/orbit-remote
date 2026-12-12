@@ -101,6 +101,10 @@ class SpaceSession extends EventEmitter {
 
   async start() {
     const profile = this.transport.profile;
+    // Check the helper before asking macOS to switch Spaces. No /launch or
+    // /resume is sent until both the route and windows are ready.
+    await this.transport.prepare();
+    if (this.closed) throw new Error('Monitor windows closed.');
     this.remoteEdits = profile.systemKeys !== 'never';
     // Create both normal windows on the local desktop before moving either.
     const windows = this.targets.map((_, i) => this.createWindow(i));
@@ -122,7 +126,7 @@ class SpaceSession extends EventEmitter {
     if (!this.connected) this.connectionTimer = setTimeout(() => this.finish('The PC did not start streaming. Reopen the stream to try again.'), 20000);
     this.launchInfo = {
       external: true, spaces: true,
-      requested: { resolution: `${info.width}x${info.height}`, fps: info.fps, kbps: info.bitrate, codec: info.codec }
+      requested: { resolution: `${info.width}x${info.height}`, fps: info.fps, kbps: info.bitrate, codec: info.codec, route: info.alternate ? 'Tailscale' : 'Direct' }
     };
     return this.launchInfo;
   }

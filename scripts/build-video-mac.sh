@@ -15,7 +15,7 @@ cp vendor/moonlight-common-c/LICENSE.txt dist/video-engine/Moonlight-LICENSE.txt
 cp "$openssl_root/LICENSE.txt" dist/video-engine/OpenSSL-LICENSE.txt
 cp vendor/moonlight-common-c/enet/LICENSE dist/video-engine/ENet-LICENSE.txt
 cp vendor/moonlight-common-c/nanors/LICENSE dist/video-engine/NanoRS-LICENSE.txt
-codesign --force --sign - dist/video-engine/orbit-video-bridge
+codesign --force --sign - --identifier local.orbit.remote.video-bridge dist/video-engine/orbit-video-bridge
 
 # Focus the supervised native player without launching a second instance.
 npm run build:focus:mac
