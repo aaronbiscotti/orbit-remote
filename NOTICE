@@ -11,4 +11,10 @@ Sunshine is a separately installed GPL-3.0 streaming host from
 https://github.com/LizardByte/Sunshine. Its license remains in the downloaded
 runtime. Orbit does not claim authorship of either upstream engine.
 
+The Mac two-monitor player includes the Moonlight Common C transport
+https://github.com/moonlight-stream/moonlight-common-c
+revision f050b13b6a3d61e132ba10ab611cf1949aa0fca7.
+Source and dependency pins are under vendor/moonlight-common-c. License
+files for Moonlight, ENet, NanoRS and OpenSSL ship in Resources/video-engine.
+
 The Orbit Windows host companion and project build scripts are also GPL-3.0.

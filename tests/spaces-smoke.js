@@ -1,0 +1,90 @@
+// Run with Electron on a Mac. No network, host credentials or real PC input.
+// Two solid-color Annex B IDRs from ffmpeg's 128x96 color source (SEI stripped).
+const { app, BrowserWindow, ipcMain } = require('electron');
+const assert = require('node:assert/strict');
+const { setTimeout: delay } = require('node:timers/promises');
+const { VideoSession } = require('../electron/video-session');
+const { SpaceSession } = require('../electron/space-session');
+const frames = {
+  h264: [
+    'AAAAAWdkAAqs2UINsBEAAAMAAQAAAwAyDxIllgAAAAFo6+PLIsAAAAFliIQAK//+2OfzLJOXerfoNNpEtqlw6svdwqUDRm6rUExVCP08CRGJfrUAAXECaxc=',
+    'AAAAAWdkAAqs2UINsBEAAAMAAQAAAwAyDxIllgAAAAFo6+PLIsAAAAFliIQAK//+2OfzLKf02rvwrMSZiqXDqy93CpQNGbqtQTFUI/TwJEYl+tQABcQJrF0='
+  ],
+  hevc: [
+    'AAAAAUABDAH//wFgAAADAJAAAAMAAAMAHpWYCQAAAAFCAQEBYAAAAwCQAAADAAADAB6gECBhZZWaSTK8BaAgAAADACAAAAMDIQAAAAFEAcFytCJAAAABKAGvHYD3z4D/8cwfyl4XM5WuvrNYvIr4',
+    'AAAAAUABDAH//wFgAAADAJAAAAMAAAMAHpWYCQAAAAFCAQEBYAAAAwCQAAADAAADAB6gECBhZZWaSTK8BaAgAAADACAAAAMDIQAAAAFEAcFytCJAAAABKAGvHYD3z4D/+JD6O3eHlpa6+s1i8ivg'
+  ]
+};
+
+async function until(check, message) {
+  for (let tries = 0; tries < 180; tries++) {
+    if (check()) return;
+    await delay(50);
+  }
+  throw new Error(message);
+}
+app.on('browser-window-created', (_, win) => {
+  for (const event of ['focus', 'blur', 'enter-full-screen', 'leave-full-screen', 'closed']) {
+    win.on(event, () => console.log('window', win.id, event));
+  }
+  win.webContents.on('console-message', (_event, level, message) => console.log('renderer', level, message));
+  win.webContents.on('preload-error', (_event, _file, error) => console.error(error));
+});
+async function run() {
+  const transport = new VideoSession({ profile: { monitorMap: { 0: 1, 1: 0 } } });
+  let starts = 0, selected, sequence = 0, timer;
+  transport.start = async () => {
+    starts++;
+    transport.emit('status', { type: 'connected' });
+    return { width: 128, height: 96, fps: 30, bitrate: 6000, codec: transport.profile.codec };
+  };
+  transport.selectMonitor = index => { selected = index; console.log('select', index); };
+  const session = new SpaceSession({ BrowserWindow, transport, monitors: [{ Index: 0, Primary: true }, { Index: 1 }] });
+  ipcMain.on('space:command', (event, ...args) => session.handle(event.sender, ...args));
+  session.on('status', status => console.log('session', status));
+  try {
+    const info = await session.start();
+    console.log('requested', info.requested);
+    assert.equal(session.windows.length, 2);
+    const [first, second] = session.windows;
+    for (const win of session.windows) {
+      assert.equal(win.isFullScreen(), true);
+      assert.equal(win.isSimpleFullScreen(), false);
+    }
+    timer = setInterval(() => {
+      if (selected === undefined) return;
+      const id = ++sequence;
+      transport.pending.add(id);
+      transport.emit('packet', { kind: 1, key: true, timestamp: id * 33333, id },
+        Buffer.from(frames[transport.profile.codec][selected], 'base64'));
+    }, 33);
+    const pixel = win => win.webContents.executeJavaScript(
+      'Array.from(document.querySelector("canvas").getContext("2d").getImageData(32,32,1,1).data)');
+    const active = win => session.active === win && win.isFocused() && session.live;
+    await until(() => active(first), 'First monitor did not present video');
+    const red = await pixel(first);
+    assert.ok(red[0] > 200 && red[2] < 50, String(red));
+    // Exercise the built-in keyboard route through the sandboxed preload.
+    await first.webContents.executeJavaScript(
+      'window.dispatchEvent(new KeyboardEvent("keydown", {code:"Digit2", altKey:true}))');
+    await until(() => active(second), 'Second monitor did not present video');
+    const blue = await pixel(second);
+    assert.ok(blue[2] > 200 && blue[0] < 50, String(blue));
+    assert.deepEqual(await pixel(first), red);
+    session.focus(0);
+    await until(() => active(first), 'Returning to the first Space failed');
+    assert.deepEqual(await pixel(second), blue);
+    assert.equal(starts, 1);
+    clearInterval(timer);
+    second.close();
+    await until(() => first.isDestroyed() && second.isDestroyed(), 'Closing one Space must close both');
+    assert.equal(transport.closed, true);
+    console.log('PASS: two macOS full-screen windows, one stream, decoded distinct frames and preserved inactive canvases.');
+  } finally {
+    clearInterval(timer);
+    await session.stop();
+  }
+}
+app.on('window-all-closed', () => {});
+setTimeout(() => { console.error('Mac Spaces smoke timed out'); app.exit(1); }, 55000);
+app.whenReady().then(run).then(() => app.exit(0), err => { console.error(err); app.exit(1); });

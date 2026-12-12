@@ -524,7 +524,17 @@
     }
   }
 
-  async function startGpuVideo() {
+  function streamControls(spaces, fallback = false) {
+    $('streamHeading').textContent = spaces ? 'Two Mac Spaces' : 'Desktop in its own window';
+    $('openStreamWindowBtn').textContent = spaces ? 'Monitor 1' : 'Open stream window';
+    $('openSecondSpace').classList.toggle('hidden', !spaces);
+    $('useSingleWindow').classList.toggle('hidden', !fallback);
+    $('spacesHelp').classList.toggle('hidden', !spaces);
+    $('moonlightKeys').classList.toggle('hidden', spaces || fallback);
+    $('moonlightStats').classList.toggle('hidden', spaces || fallback);
+  }
+
+  async function startGpuVideo(singleWindow = false) {
     if(video)video.close();
     if (externalVideo) {
       $('desktopLoadingOverlay').classList.add('hidden');
@@ -533,9 +543,24 @@
       $('currentStreamProfile').textContent = '';
       $('externalStreamStatus').textContent = 'Opening stream window…';
       $('videoStats').classList.add('hidden');
-      const { requested } = await orbit.startVideo({ quality: $('sessionQualitySelect').value });
-      $('externalStreamStatus').textContent = 'Your desktop opens in a separate Moonlight window.';
-      $('currentStreamProfile').textContent = 'Requested ' + [requested.resolution, requested.fps + ' fps', requested.kbps / 1000 + ' Mbps'].join(' · ');
+      streamControls(false);
+      const generation = sessionGeneration;
+      let info;
+      try {
+        info = await orbit.startVideo({ quality: $('sessionQualitySelect').value, singleWindow });
+      } catch (error) {
+        if (generation !== sessionGeneration) return;
+        streamControls(false, !singleWindow && $('windowMode').value === 'spaces');
+        $('externalStreamStatus').textContent = error.message;
+        return;
+      }
+      if (generation !== sessionGeneration) return;
+      const { spaces, requested } = info;
+      streamControls(spaces);
+      $('externalStreamStatus').textContent = spaces
+        ? 'The focused monitor is live. The other keeps its last frame.'
+        : 'Your desktop opens in a separate Moonlight window.';
+      $('currentStreamProfile').textContent = 'Requested ' + [requested.resolution, requested.fps + ' fps', requested.kbps / 1000 + ' Mbps', requested.codec].filter(Boolean).join(' · ');
       $('nextStreamHint').classList.add('hidden');
       return;
     }
@@ -560,16 +585,19 @@
     catch(error) { video.close();video=null;throw error; }
   }
 
-  $('openStreamWindowBtn').addEventListener('click', async () => {
+  async function openStream(index, singleWindow = false) {
     try {
-      const result = await orbit.focusVideo();
-      if (!result.running) await startGpuVideo();
-      else if (!result.focused) showBanner('Moonlight is still open. Select it from the Dock.');
-    }
-    catch(error) { $('externalStreamStatus').textContent = error.message; }
-  });
+      const result = await orbit.focusVideo(index);
+      if (!result.running) await startGpuVideo(singleWindow);
+      else if (!result.focused) showBanner('The stream is open. Select it from the Dock.');
+    } catch(error) { $('externalStreamStatus').textContent = error.message; }
+  }
+  $('openStreamWindowBtn').addEventListener('click', () => openStream(0));
+  $('openSecondSpace').addEventListener('click', () => openStream(1));
+  $('useSingleWindow').addEventListener('click', () => openStream(0, true));
   orbit.onVideoStatus(status => {
     if (externalVideo && status.type === 'closed') {
+      streamControls(false, $('windowMode').value === 'spaces');
       $('externalStreamStatus').textContent = status.message;
       $('currentStreamProfile').textContent = '';
     }
@@ -814,74 +842,11 @@
     { passive: false }
   );
 
-  const CODE_TO_VK = {
-    Backspace: 0x08,
-    Tab: 0x09,
-    Enter: 0x0d,
-    NumpadEnter: 0x0d,
-    ShiftLeft: 0x10,
-    ShiftRight: 0x10,
-    ControlLeft: 0x11,
-    ControlRight: 0x11,
-    AltLeft: 0x12,
-    AltRight: 0x12,
-    Pause: 0x13,
-    CapsLock: 0x14,
-    Escape: 0x1b,
-    Space: 0x20,
-    PageUp: 0x21,
-    PageDown: 0x22,
-    End: 0x23,
-    Home: 0x24,
-    ArrowLeft: 0x25,
-    ArrowUp: 0x26,
-    ArrowRight: 0x27,
-    ArrowDown: 0x28,
-    Insert: 0x2d,
-    Delete: 0x2e,
-    MetaLeft: 0x11,
-    MetaRight: 0x11,
-    F1: 0x70,
-    F2: 0x71,
-    F3: 0x72,
-    F4: 0x73,
-    F5: 0x74,
-    F6: 0x75,
-    F7: 0x76,
-    F8: 0x77,
-    F9: 0x78,
-    F10: 0x79,
-    F11: 0x7a,
-    F12: 0x7b,
-    Semicolon: 0xba,
-    Equal: 0xbb,
-    Comma: 0xbc,
-    Minus: 0xbd,
-    Period: 0xbe,
-    Slash: 0xbf,
-    Backquote: 0xc0,
-    BracketLeft: 0xdb,
-    Backslash: 0xdc,
-    BracketRight: 0xdd,
-    Quote: 0xde
-  };
-
   const isMac = navigator.platform.startsWith('Mac');
   // A Mac reports Caps Lock "down" when it turns on and "up" when it turns off; Windows needs a full press each time.
   function tapCapsLock() {
     orbit.send({ type: 'key', vk: 0x14, action: 'down', modifiers: 0 });
     orbit.send({ type: 'key', vk: 0x14, action: 'up', modifiers: 0 });
-  }
-
-  function getWindowsVk(e) {
-    if (CODE_TO_VK[e.code]) return CODE_TO_VK[e.code];
-    if (e.code && e.code.startsWith('Key') && e.code.length === 4) {
-      return e.code.charCodeAt(3);
-    }
-    if (e.code && e.code.startsWith('Digit') && e.code.length === 6) {
-      return e.code.charCodeAt(5);
-    }
-    return e.keyCode || 0;
   }
 
   $('desktopViewport').addEventListener('keydown', (e) => {
@@ -1210,11 +1175,16 @@
   const macFields = ['windowMode', 'systemKeys', 'streamSize', 'crispRate'];
   function showMacSettings(settings) {
     for (const field of macFields) $(field).value = settings[field];
+    const spaces = settings.windowMode === 'spaces';
+    $('spacesKeys').classList.toggle('hidden', !spaces);
+    $('macMonitorKeys').classList.toggle('hidden', spaces);
+    $('systemKeys').options[0].textContent = spaces ? 'Send edit keys to PC' : 'In a window';
   }
   for (const field of macFields) {
     $(field).addEventListener('change', async () => {
       try {
-        await orbit.setStreamSettings({ macStream: { [field]: $(field).value } });
+        const saved = await orbit.setStreamSettings({ macStream: { [field]: $(field).value } });
+        showMacSettings(saved.macStream);
         if (externalVideo) $('nextStreamHint').classList.remove('hidden');
       } catch (error) {
         showBanner(error.message);

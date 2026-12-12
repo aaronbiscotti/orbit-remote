@@ -60,8 +60,19 @@ jobs:
           echo "{\"run\": ${{ github.run_number }}, \"commit\": \"${GITHUB_SHA::7}\"}" > electron/build-info.json
       - name: Smoke test Electron app
         run: npm run smoke
-      - name: Build Universal macOS Electron Installer (.dmg & .zip)
+      - name: Check stream routing and native macOS Spaces
+        run: |
+          npm test
+          npm run test:spaces:mac
+      - name: Build Apple Silicon Electron Installer (.dmg & .zip)
         run: npm run dist:mac
+      - name: Check the packaged video engine
+        run: |
+          engine="dist/electron/mac-arm64/Orbit.app/Contents/Resources/video-engine"
+          test -x "$engine/orbit-focus-player"
+          test -x "$engine/orbit-video-bridge"
+          if otool -L "$engine/orbit-video-bridge" | grep -E '/opt/homebrew|/usr/local'; then exit 1; fi
+          "$engine/orbit-video-bridge" < /dev/null || test "$?" = 2
       - uses: actions/upload-artifact@v4
         with:
           name: Orbit-macOS-Installer

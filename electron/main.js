@@ -8,6 +8,7 @@ const https = require('https');
 const crypto = require('crypto');
 const { spawn, execFile, execFileSync } = require('child_process');
 const { VideoSession } = require('./video-session');
+const { SpaceSession } = require('./space-session');
 const { NativeVideoSession, macPreferences, macProfile } = require('./native-video-session');
 const QUALITY_KBPS = Object.freeze({ crisp: 25000, balanced: 12000, low: 6000 });
 const { ENGINE_ADMIN_PORT, ENGINE_TAKEOVER_PORT } = require('./ports');
@@ -514,6 +515,7 @@ function releaseStream() {
   if (!mainWindow || mainWindow.isDestroyed()) createWindow();
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
+  mainWindow.focus();
   app.focus({ steal: true }); // Moonlight lets go of the keyboard and pointer once it is no longer the front app.
 }
 function closeStream() {
@@ -1201,7 +1203,9 @@ function registerIpcHandlers() {
   ipcMain.handle('video:start', (_event, options = {}) => queueVideoOperation(async () => {
     if (!sessionAddress) throw new Error('Connect to the PC first.');
     // Repeated clicks on Open must never stop a player that is already streaming.
-    if (videoSession?.external && videoSession.child) return videoSession.launchInfo;
+    if (videoSession?.external && (videoSession.child || (videoSession instanceof SpaceSession && !videoSession.closed))) {
+      return videoSession.launchInfo;
+    }
     if (videoSession) { const old = videoSession; videoSession = null; await old.stop(); }
     const cfg = loadClientConfig();
     const pc = cfg.computers.find(pc => pc.address === sessionAddress);
@@ -1213,16 +1217,32 @@ function registerIpcHandlers() {
     const bitrate = QUALITY_KBPS[cfg.qualityMode];
     if (process.platform === 'darwin') {
       await closeControlSession();
-      const current = videoSession = new NativeVideoSession({
-        executable:'/Applications/Moonlight.app/Contents/MacOS/Moonlight',
-        profile: macProfile(pc.video, cfg.macStream, cfg.qualityMode, bitrate)
-      });
+      const profile = macProfile(pc.video, cfg.macStream, cfg.qualityMode, bitrate);
+      let current;
+      if (profile.windowMode === 'spaces' && !options.singleWindow) {
+        const identityPath = path.join(app.getPath('userData'), 'video-identity.json');
+        if (!fs.existsSync(identityPath) || !profile.serverCertificate || !profile.appId) {
+          throw new Error('Two Mac Spaces needs Orbit’s saved GPU pairing on this Mac. Open Moonlight instead to use your existing Moonlight pairing.');
+        }
+        const helper = path.join(app.isPackaged ? process.resourcesPath : path.join(getRepoOrResourceRoot(), 'dist'), 'video-engine', 'orbit-video-bridge');
+        const transport = new VideoSession({ helper, identityPath, profile });
+        current = new SpaceSession({ BrowserWindow, transport, monitors: pc.monitors });
+        current.once('stopped', () => {
+          setStreamShortcuts(false);
+          if (videoSession === current && mainWindow && !mainWindow.isDestroyed()) releaseStream();
+        });
+      } else {
+        current = new NativeVideoSession({
+          executable:'/Applications/Moonlight.app/Contents/MacOS/Moonlight', profile
+        });
+      }
+      videoSession = current;
       current.on('status', status => {
         if (videoSession === current && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('video:status', status);
       });
       try {
         const info = await current.start();
-        setStreamShortcuts(true);
+        if (!current.closed) setStreamShortcuts(true);
         current.child?.once('close', () => setStreamShortcuts(false));
         return info;
       }
@@ -1244,7 +1264,13 @@ function registerIpcHandlers() {
       await controlConnecting;
     }
   });
-  ipcMain.handle('video:focus', async () => {
+  ipcMain.on('space:command', (event, action, epoch, data) => {
+    if (videoSession instanceof SpaceSession) videoSession.handle(event.sender, action, epoch, data);
+  });
+  ipcMain.handle('video:focus', async (_event, index) => {
+    if (videoSession instanceof SpaceSession && !videoSession.closed) {
+      return { running: true, focused: videoSession.focus(index) };
+    }
     if (!videoSession?.external || !videoSession.child) return { running:false };
     const pid = videoSession.child.pid;
     const helper = path.join(app.isPackaged ? process.resourcesPath : path.join(getRepoOrResourceRoot(),'dist'), 'video-engine', 'orbit-focus-player');
@@ -1417,6 +1443,14 @@ function createWindow() {
     }
   });
 
+  // A window in another Space can outlive the manager. Retain the manager's
+  // controls while these monitors are open so Return to Mac always works.
+  mainWindow.on('close', event => {
+    if (videoSession instanceof SpaceSession && !videoSession.closed) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
   mainWindow.loadFile(path.join(__dirname, 'index.html'));
 
   if (isSmokeTest) {
@@ -1449,6 +1483,7 @@ app.whenReady().then(async () => {
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    else if (videoSession instanceof SpaceSession && mainWindow && !mainWindow.isVisible()) releaseStream();
   });
 });
 

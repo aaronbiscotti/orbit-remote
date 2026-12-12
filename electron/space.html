@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+  <title>Orbit</title>
+  <link rel="stylesheet" href="space.css">
+</head>
+<body>
+  <canvas aria-label="Remote desktop"></canvas>
+  <div id="state" role="status">
+    <span id="number"></span>
+    <span id="message">Connecting to PC…</span>
+  </div>
+  <output id="stats" hidden></output>
+  <script src="windows-input.js"></script>
+  <script src="video-renderer.js"></script>
+  <script src="space.js"></script>
+</body>
+</html>

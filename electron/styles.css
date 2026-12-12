@@ -1062,6 +1062,7 @@ textarea {
   justify-content: safe center;
 }
 #externalStreamPanel > * { flex: none; }
+.monitor-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
 
 .desktop-overlay h2 {
   font-size: 16px;

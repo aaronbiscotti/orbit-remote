@@ -37,7 +37,7 @@ contextBridge.exposeInMainWorld('orbit', {
   uploadFileDialog: (remoteDir) => ipcRenderer.invoke('client:upload-file-dialog', { remoteDir }),
 
   sessionTab: (tab) => ipcRenderer.invoke('client:tab', tab),
-  focusVideo: () => ipcRenderer.invoke('video:focus'),
+  focusVideo: index => ipcRenderer.invoke('video:focus', index),
   startVideo: (options) => ipcRenderer.invoke('video:start', options),
   selectVideoMonitor: (index) => ipcRenderer.invoke('video:monitor', index),
   ackVideo: (id) => ipcRenderer.send('video:ack', id),

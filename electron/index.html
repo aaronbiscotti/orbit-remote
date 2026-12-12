@@ -60,6 +60,7 @@
         <span class="setting-name">Open stream in</span>
         <select id="windowMode" class="sh-select">
           <option value="fullscreen">Full screen</option>
+          <option value="spaces">Two Mac Spaces</option>
           <option value="windowed">Mac window</option>
         </select>
       </label>
@@ -89,6 +90,7 @@
       </label>
       <div class="setting-row mac-only">
         <span class="setting-name">Monitor keys ⌥1 / ⌥2</span>
+        <span class="footer-muted hidden" id="spacesKeys">Built in · swipe or use ⌥1 / ⌥2</span>
         <button type="button" class="soft-pill-btn sh-btn-sm" id="macMonitorKeys">Set up…</button>
       </div>
       <div class="setting-row mac-only">
@@ -351,14 +353,19 @@
       <div id="desktopViewport" class="desktop-viewport" tabindex="0">
         <canvas id="desktopCanvas"></canvas>
         <div id="externalStreamPanel" class="desktop-overlay hidden">
-          <h2>Desktop in its own window</h2>
+          <h2 id="streamHeading">Desktop in its own window</h2>
           <p id="externalStreamStatus" role="status">Opening stream window…</p>
           <p id="currentStreamProfile" class="footer-muted"></p>
           <p id="nextStreamHint" class="footer-muted hidden">Your changes will apply next time you open the stream.</p>
-          <button id="openStreamWindowBtn" class="accent-pill-btn">Open stream window</button>
+          <div class="monitor-actions">
+            <button id="openStreamWindowBtn" class="accent-pill-btn">Open stream window</button>
+            <button id="openSecondSpace" class="accent-pill-btn hidden">Monitor 2</button>
+            <button id="useSingleWindow" class="soft-pill-btn hidden">Open Moonlight instead</button>
+          </div>
+          <p id="spacesHelp" class="footer-muted hidden">Swipe between Spaces or use Control + ← / →. Option + 1 / 2 selects a monitor. Control + Option + Shift + S shows performance. Close either monitor to end both.</p>
           <p class="footer-muted"><span id="streamShortcutHint"></span> Change both in Settings.</p>
-          <p class="footer-muted">Hold Control + Option + Shift. X toggles the window, D minimizes it and F1 / F2 switch PC displays. Add Fn for media keys.</p>
-          <p class="footer-muted">With the same modifiers, C toggles the local pointer, N toggles the PC pointer and S shows performance.</p>
+          <p class="footer-muted" id="moonlightKeys">Hold Control + Option + Shift. X toggles the window, D minimizes it and F1 / F2 switch PC displays. Add Fn for media keys.</p>
+          <p class="footer-muted" id="moonlightStats">With the same modifiers, C toggles the local pointer, N toggles the PC pointer and S shows performance.</p>
           <p class="footer-muted">Files and Terminal stay here in Orbit.</p>
         </div>
         <div id="desktopLoadingOverlay" class="desktop-overlay">
@@ -452,6 +459,7 @@
 
   <script src="video-renderer.js"></script>
   <script src="shortcut-keys.js"></script>
+  <script src="windows-input.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

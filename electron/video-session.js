@@ -5,6 +5,7 @@ const https = require('https');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { EventEmitter } = require('events');
+const { SUNSHINE_BASE_PORT } = require('./ports');
 function xml(text, tag) {
  const value = text.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`))?.[1] || '';
  return value.replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"');
@@ -30,22 +31,24 @@ class VideoSession extends EventEmitter {
   if(!fs.existsSync(this.helper))throw new Error('Orbit video engine is missing. Reinstall the GPU-enabled Electron build.');
   const identity=JSON.parse(fs.readFileSync(this.identityPath,'utf8'));
   const p=this.profile;let info;let host=p.host;
-  try {info=await request(host,p.port-5,identity,p.serverCertificate,'serverinfo');}
-  catch(error){if(!p.fallbackHost||error.message.includes('certificate'))throw error;host=p.fallbackHost;info=await request(host,p.port-5,identity,p.serverCertificate,'serverinfo');}
+  const httpsPort=(Number(p.port)||SUNSHINE_BASE_PORT)-5;
+  try {info=await request(host,httpsPort,identity,p.serverCertificate,'serverinfo');}
+  catch(error){if(!p.fallbackHost||error.message.includes('certificate'))throw error;host=p.fallbackHost;info=await request(host,httpsPort,identity,p.serverCertificate,'serverinfo');}
   if(this.closed)return;
   const key=crypto.randomBytes(16),iv=Buffer.alloc(16);crypto.randomBytes(4).copy(iv);
   const width=p.width||1920,height=p.height||1080,fps=p.fps||120;
   const bitrate=Math.max(5000,Math.min(60000,p.bitrate||15000));
   const active=Number(xml(info,'currentgame'));
-  const response=await request(host,p.port-5,identity,p.serverCertificate,active?'resume':'launch',{
+  const response=await request(host,httpsPort,identity,p.serverCertificate,active?'resume':'launch',{
    appid:String(p.appId),mode:`${width}x${height}x${fps}`,additionalStates:'1',sops:'0',rikey:key.toString('hex'),rikeyid:String(iv.readInt32BE()),localAudioPlayMode:'1',surroundAudioInfo:'196610',remoteControllersBitmap:'0',gcmap:'0',gcpersist:'0',corever:'1'});
   const url=xml(response,'sessionUrl0');if(!url)throw new Error('Sunshine did not return a video session.');
   if(this.closed)return;
   const child=this.child=spawn(this.helper,[],{stdio:['pipe','pipe','pipe']});
+  this.exited = new Promise(resolve => child.once('close', resolve));
   child.on('error',err=>this.emit('failure',err.message));
   child.on('exit',code=>{clearInterval(this.timer);if(!this.closed)this.emit('failure',`Video engine stopped (${code}). Reconnect to try again.`);});
   child.stdin.on('error',()=>{});
-  child.stdout.on('data',chunk=>this.consume(chunk));
+  child.stdout.on('data',chunk=>{if(!this.closed)this.consume(chunk);});
   let stderr='';child.stderr.setEncoding('utf8');child.stderr.on('data',chunk=>{
    stderr+=chunk;let n;while((n=stderr.indexOf('\n'))>=0){const line=stderr.slice(0,n);stderr=stderr.slice(n+1);if(line.startsWith('{')){try{const msg=JSON.parse(line);this.emit('status',msg);if(msg.type==='terminated'||msg.type==='error'){this.emit('failure',`Video connection stopped (${msg.code}). Disconnect and reconnect to try again.`);this.stop();}}catch{}}}
    if(stderr.length>8192)stderr='';
@@ -86,10 +89,18 @@ class VideoSession extends EventEmitter {
   if(p.type==='mouse'){
    if(p.action==='move'||p.action==='down'||p.action==='up')this.command(`M ${n(p.x*32766,0,32766)} ${n(p.y*32766,0,32766)} 32767 32767`);
    if(p.action==='down'||p.action==='up'||p.action==='release')this.command(`B ${p.action==='down'?1:0} ${{left:1,middle:2,right:3}[p.button]||1}`);
-   if(p.action==='wheel')this.command(`W ${n(p.deltaY,-32768,32767)} 0`);
+   if(p.action==='wheel')this.command(`W ${n(p.deltaY,-32768,32767)} ${n(p.deltaX,-32768,32767)}`);
    if(p.action==='relative')this.command(`R ${n(p.dx,-32768,32767)} ${n(p.dy,-32768,32767)}`);
   }else if(p.type==='key')this.command(`K ${n(p.vk,0,255)} ${p.action==='down'?1:0} ${n(p.modifiers,0,7)}`);
  }
- stop(){this.closed=true;clearInterval(this.timer);this.pending.clear();if(this.child){const c=this.child;if(c.stdin.writable)c.stdin.end('Q\n');const timer=setTimeout(()=>c.kill('SIGKILL'),2000);c.once('exit',()=>clearTimeout(timer));this.child=null;}}
+ async stop(){
+  this.closed=true;clearInterval(this.timer);this.pending.clear();
+  const child=this.child;
+  if(!child)return this.exited;
+  this.child=null;
+  if(child.stdin.writable)child.stdin.end('Q\n');
+  const timer=setTimeout(()=>child.kill('SIGKILL'),2000);
+  try{await this.exited;}finally{clearTimeout(timer);}
+ }
 }
 module.exports={VideoSession,xml,request};

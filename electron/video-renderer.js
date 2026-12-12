@@ -49,7 +49,7 @@ class OrbitVideo {
  draw(frame){
   const meta=this.pending.get(frame.timestamp);this.pending.delete(frame.timestamp);
   try{
-   if(this.closed)return;
+   if(this.closed||!this.visible||!meta)return;
    if(this.canvas.width!==frame.displayWidth||this.canvas.height!==frame.displayHeight){this.canvas.width=frame.displayWidth;this.canvas.height=frame.displayHeight;}
    this.ctx.drawImage(frame,0,0);this.rendered++;this.hasFrame=true;
    this.decodeTime=meta?performance.now()-meta.arrived:0;this.hostLatency=meta?.hostLatency||0;
@@ -63,7 +63,7 @@ class OrbitVideo {
  }
  playAudio(frame){
   try{
-   if(this.closed||this.audioContext.state!=='running')return;
+   if(this.closed||!this.visible||this.audioContext.state!=='running')return;
    const now=this.audioContext.currentTime;
    if(!this.audioAt||this.audioAt<now||this.audioAt>now+.15)this.audioAt=now+.025;
    const buffer=this.audioContext.createBuffer(frame.numberOfChannels,frame.numberOfFrames,frame.sampleRate);
@@ -83,8 +83,8 @@ class OrbitVideo {
   if(!visible){
    for(const meta of this.pending.values())orbit.ackVideo(meta.id);this.pending.clear();
    if(this.decoder&&this.decoder.state!=='closed')this.decoder.close();this.decoder=null;this.needKey=true;
-   this.audioContext.suspend();
-  }else{this.audioAt=0;this.audioContext.resume();orbit.requestVideoKeyframe();}
+   this.audioContext.suspend().catch(()=>{});
+  }else{this.audioAt=0;this.audioContext.resume().catch(()=>{});orbit.requestVideoKeyframe();}
  }
  close(){
   this.closed=true;clearInterval(this.timer);this.unsubscribe();this.unstatus();

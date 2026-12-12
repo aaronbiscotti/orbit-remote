@@ -11,7 +11,7 @@ const run = (cmd, args) => new Promise((resolve, reject) =>
 
 // Keep launch preferences separate from the paired PC and its addresses.
 const macChoices = {
-  windowMode: ['fullscreen', 'windowed'],
+  windowMode: ['fullscreen', 'windowed', 'spaces'],
   systemKeys: ['fullscreen', 'never'],
   streamSize: ['original', '1080p60', '1080p120', '1440p60', '1440p120'],
   crispRate: ['25000', '40000']
