@@ -530,10 +530,13 @@
       $('desktopLoadingOverlay').classList.add('hidden');
       canvas.classList.add('hidden');
       $('externalStreamPanel').classList.remove('hidden');
+      $('currentStreamProfile').textContent = '';
       $('externalStreamStatus').textContent = 'Opening stream window…';
       $('videoStats').classList.add('hidden');
-      await orbit.startVideo({quality:$('sessionQualitySelect').value, width:1920, height:1080});
+      const { requested } = await orbit.startVideo({ quality: $('sessionQualitySelect').value });
       $('externalStreamStatus').textContent = 'Your desktop opens in a separate Moonlight window.';
+      $('currentStreamProfile').textContent = 'Requested ' + [requested.resolution, requested.fps + ' fps', requested.kbps / 1000 + ' Mbps'].join(' · ');
+      $('nextStreamHint').classList.add('hidden');
       return;
     }
     const hevc = await VideoDecoder.isConfigSupported({codec:'hev1.1.6.L153.B0',hardwareAcceleration:'prefer-hardware',optimizeForLatency:true}).catch(()=>({supported:false}));
@@ -558,11 +561,18 @@
   }
 
   $('openStreamWindowBtn').addEventListener('click', async () => {
-    try { const result = await orbit.focusVideo(); if(!result.running) await startGpuVideo(); }
+    try {
+      const result = await orbit.focusVideo();
+      if (!result.running) await startGpuVideo();
+      else if (!result.focused) showBanner('Moonlight is still open. Select it from the Dock.');
+    }
     catch(error) { $('externalStreamStatus').textContent = error.message; }
   });
   orbit.onVideoStatus(status => {
-    if(externalVideo && status.type === 'closed') $('externalStreamStatus').textContent = status.message;
+    if (externalVideo && status.type === 'closed') {
+      $('externalStreamStatus').textContent = status.message;
+      $('currentStreamProfile').textContent = '';
+    }
   });
 
   function updateRemotePrivilegeBadges(privilege, desktop) {
@@ -930,6 +940,11 @@
   });
 
   $('sessionQualitySelect').addEventListener('change', async (e) => {
+    if (externalVideo) {
+      await saveQuality(e.target.value);
+      return;
+    }
+    syncQualityButtons(e.target.value);
     if(gpuSession){try{await startGpuVideo();}catch(error){showBanner(error.message);}return;}
 
     orbit.send({ type: 'display_config', quality: e.target.value, monitor: selectedMonitor });
@@ -1119,6 +1134,11 @@
     if (!open) showStreamShortcuts(); // stop waiting for a key press
   }
 
+  $('macMonitorKeys').addEventListener('click', async () => {
+    try { await orbit.setupMonitorKeys(); }
+    catch (error) { showBanner(error.message); }
+  });
+
   // Settings: the two Mac stream shortcuts. Click one, then press the new keys. Esc cancels.
   let streamShortcuts = {};
   let recordingShortcut = null; // the button waiting for a key press
@@ -1164,7 +1184,20 @@
     }
   });
 
-  // Settings Popover: Stream Quality Segmented Control
+  // Saving Mac preferences must never relaunch the active Moonlight process.
+  async function saveQuality(mode) {
+    try {
+      const saved = await orbit.setStreamSettings({ qualityMode: mode });
+      syncQualityButtons(saved.qualityMode);
+      if (externalVideo) $('nextStreamHint').classList.remove('hidden');
+      else if (inSession) showBanner('Applies when you reopen the stream.');
+    } catch (error) {
+      showBanner(error.message);
+      const previous = document.querySelector('#settingsQualitySegment .seg-btn.active');
+      if (previous) syncQualityButtons(previous.dataset.quality);
+    }
+  }
+
   function syncQualityButtons(mode) {
     document.querySelectorAll('#settingsQualitySegment .seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.quality === mode);
@@ -1174,12 +1207,26 @@
     }
   }
 
+  const macFields = ['windowMode', 'systemKeys', 'streamSize', 'crispRate'];
+  function showMacSettings(settings) {
+    for (const field of macFields) $(field).value = settings[field];
+  }
+  for (const field of macFields) {
+    $(field).addEventListener('change', async () => {
+      try {
+        await orbit.setStreamSettings({ macStream: { [field]: $(field).value } });
+        if (externalVideo) $('nextStreamHint').classList.remove('hidden');
+      } catch (error) {
+        showBanner(error.message);
+        showMacSettings((await orbit.getAppInfo()).clientConfig.macStream);
+      }
+    });
+  }
+
   document.querySelectorAll('#settingsQualitySegment .seg-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const mode = btn.dataset.quality;
       playTactileSound('tab');
-      syncQualityButtons(mode);
-      await orbit.setQualityMode(mode);
+      await saveQuality(btn.dataset.quality);
     });
   });
 
@@ -1263,6 +1310,7 @@
     isWindows = Boolean(info.isWindows);
     const qMode = info.clientConfig?.qualityMode || 'crisp';
     syncQualityButtons(qMode);
+    if (isMac) showMacSettings(info.clientConfig.macStream);
     showStreamShortcuts(info.clientConfig?.streamShortcuts);
 
     if (!isWindows) {

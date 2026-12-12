@@ -2,12 +2,14 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('orbit', {
   getAppInfo: () => ipcRenderer.invoke('app:info'),
+  setStreamSettings: (settings) => ipcRenderer.invoke('settings:stream', settings),
   checkForUpdates: () => ipcRenderer.invoke('app:check-updates'),
   minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
   maximizeWindow: () => ipcRenderer.invoke('window:maximize'),
   closeWindow: () => ipcRenderer.invoke('window:close'),
   copyText: (text) => ipcRenderer.invoke('app:copy-text', { text }),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', { url }),
+  setupMonitorKeys: () => ipcRenderer.invoke('settings:monitor-keys'),
   setStreamShortcut: (action, accelerator) => ipcRenderer.invoke('settings:set-stream-shortcut', { action, accelerator }),
 
   // Windows Host Mode APIs

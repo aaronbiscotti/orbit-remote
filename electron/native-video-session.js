@@ -9,6 +9,29 @@ const MOONLIGHT_PREFS = 'com.moonlight-stream.Moonlight';
 const run = (cmd, args) => new Promise((resolve, reject) =>
   execFile(cmd, args, (error, stdout) => (error ? reject(error) : resolve(stdout))));
 
+// Keep launch preferences separate from the paired PC and its addresses.
+const macChoices = {
+  windowMode: ['fullscreen', 'windowed'],
+  systemKeys: ['fullscreen', 'never'],
+  streamSize: ['original', '1080p60', '1080p120', '1440p60', '1440p120'],
+  crispRate: ['25000', '40000']
+};
+
+function macPreferences(settings = {}) {
+  return Object.fromEntries(Object.entries(macChoices).map(([name, choices]) =>
+    [name, choices.includes(settings?.[name]) ? settings[name] : choices[0]]));
+}
+
+function macProfile(video, settings, quality, bitrate) {
+  const { windowMode, systemKeys, streamSize, crispRate } = macPreferences(settings);
+  const [height, fps] = streamSize === 'original'
+    ? [1080, video.fps] : streamSize.split('p').map(Number);
+  return {
+    ...video, windowMode, systemKeys, width: height === 1440 ? 2560 : 1920, height, fps,
+    bitrate: quality === 'crisp' ? Number(crispRate) : bitrate
+  };
+}
+
 function streamArgs(profile) {
   const clamp = (v, fallback, min, max) => Math.round(Math.max(min, Math.min(max, Number(v) || fallback)));
   const host = String(profile.host || '');
@@ -16,11 +39,11 @@ function streamArgs(profile) {
   return ['stream', `${host}:${clamp(profile.port, SUNSHINE_BASE_PORT, 1, 65535)}`, 'Desktop',
     '--resolution', `${clamp(profile.width,1920,640,3840)}x${clamp(profile.height,1080,480,2160)}`,
     '--fps', String(clamp(profile.fps,120,30,120)), '--bitrate', String(clamp(profile.bitrate,10000,3000,40000)),
-    // Full screen lets macOS show frames without compositing the window first. Not 'borderless': that is a macOS
-    // full-screen Space, where macOS 26 can report wrong pointer positions along the top edge (see SDL's mouseMoved).
-    '--display-mode', 'fullscreen', '--video-codec', 'HEVC', '--video-decoder', 'hardware',
+    '--display-mode', profile.windowMode === 'windowed' ? 'windowed' : 'fullscreen',
+    '--video-codec', 'HEVC', '--video-decoder', 'hardware',
     '--absolute-mouse', '--no-vsync', '--no-frame-pacing', '--no-game-optimization',
-    '--no-quit-after', '--capture-system-keys', 'fullscreen', '--no-hdr', '--no-yuv444'];
+    '--no-quit-after', '--capture-system-keys', profile.systemKeys === 'never' ? 'never' : 'fullscreen',
+    '--no-hdr', '--no-yuv444'];
 }
 
 // True if something answers on host:port quickly. The PC's home-network address only answers at home.
@@ -75,7 +98,15 @@ class NativeVideoSession extends EventEmitter {
           message: code ? `Stream window closed (${code}). Reopen it to try again.` : 'Stream window closed.' });
       });
     });
-    return { external:true };
+    this.launchInfo = {
+      external: true,
+      requested: {
+        resolution: args[args.indexOf('--resolution') + 1],
+        fps: Number(args[args.indexOf('--fps') + 1]),
+        kbps: Number(args[args.indexOf('--bitrate') + 1])
+      }
+    };
+    return this.launchInfo;
   }
   async stop() {
     this.closed = true;
@@ -89,4 +120,4 @@ class NativeVideoSession extends EventEmitter {
   // Input belongs exclusively to the native window, never the manager's canvas.
   input() {}
 }
-module.exports = { NativeVideoSession, streamArgs };
+module.exports = { NativeVideoSession, streamArgs, macPreferences, macProfile };

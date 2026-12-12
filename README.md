@@ -1,5 +1,23 @@
 # Orbit
 
+## Using Moonlight from a Mac
+
+On a paired PC with GPU streaming, Orbit opens the Desktop in Moonlight. In Orbit Settings, choose **Mac window** for a resizable window with the system title bar. Select **Always local** to keep macOS shortcuts such as Command-Tab even in full screen. This also changes how Command reaches the PC.
+
+Orbit starts with its existing 1080p and full-screen defaults. Pick 1440p for a 2560×1440 desktop. Try the 25 Mbps Crisp target before moving to 40 Mbps. The host and network determine the available bitrate. The stream panel shows the requested profile. Hold Control + Option + Shift and press S in Moonlight to see actual performance.
+
+Changes to video settings apply the next time Moonlight opens. **Open stream window** brings an existing player forward. Close the player first if you want to start a new stream.
+
+| Hold Control + Option + Shift and press | Action |
+| --- | --- |
+| X or D | Toggle window mode or minimize |
+| F1 or F2 | Switch PC displays. Add Fn for media keys. |
+| Z or Q | Return to Orbit or close the stream using the default bindings |
+
+**Monitor keys → Set up** optionally adds rules for Karabiner-Elements 15.2.3 or newer. In Complex Modifications, enable the Moonlight rules you want. Option + 1 and Option + 2 select displays. Option + W and Option + D toggle window mode and minimize. These rules are active only when Moonlight is in front.
+
+## Orbit host and legacy desktop mode
+
 A high-performance, installable **Electron + Native SIMD/SYSTEM Remote OS Takeover** application for Windows (Host + Client) and macOS (Client). Instead of continuous high-bitrate video streaming that freezes or blurs on fluctuating networks, Orbit pairs a GPU-accelerated Electron interface with a native C# / Win32 / AVX2 SIMD **`LocalSystem` (`NT AUTHORITY\SYSTEM`) session takeover engine** over pinned TLS (`0 KB/s` when static).
 
 ## Why Orbit Remote OS Takeover Instead of Video Streaming?

@@ -159,6 +159,8 @@ textarea {
 }
 
 .settings-popover {
+  max-height: calc(100vh - 60px);
+  overflow-y: auto;
   position: fixed;
   top: 46px;
   left: 14px;
@@ -1055,6 +1057,12 @@ textarea {
   background: var(--bg);
 }
 
+#externalStreamPanel {
+  overflow-y: auto;
+  justify-content: safe center;
+}
+#externalStreamPanel > * { flex: none; }
+
 .desktop-overlay h2 {
   font-size: 16px;
   font-weight: 600;
@@ -1261,7 +1269,8 @@ textarea {
   display: none;
 }
 
-/* Stream shortcuts only exist on the Mac, where the stream opens in Moonlight's own window. */
+/* Moonlight settings belong to the Mac. The local host controls belong to Windows. */
+.mac .setting-row.host-only,
 .setting-row.mac-only {
   display: none;
 }

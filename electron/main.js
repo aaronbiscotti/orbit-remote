@@ -8,7 +8,8 @@ const https = require('https');
 const crypto = require('crypto');
 const { spawn, execFile, execFileSync } = require('child_process');
 const { VideoSession } = require('./video-session');
-const { NativeVideoSession } = require('./native-video-session');
+const { NativeVideoSession, macPreferences, macProfile } = require('./native-video-session');
+const QUALITY_KBPS = Object.freeze({ crisp: 25000, balanced: 12000, low: 6000 });
 const { ENGINE_ADMIN_PORT, ENGINE_TAKEOVER_PORT } = require('./ports');
 const { isValidAccelerator } = require('./shortcut-keys');
 
@@ -236,8 +237,9 @@ function loadClientConfig() {
     cfg.computers = [];
     changed = true;
   }
-  if (!cfg.qualityMode) {
-    cfg.qualityMode = 'crisp';
+  cfg.macStream = macPreferences(cfg.macStream);
+  if (typeof cfg.qualityMode !== 'string' || !Object.hasOwn(QUALITY_KBPS, cfg.qualityMode)) {
+    cfg.qualityMode = cfg.qualityMode === 'smooth' ? 'low' : 'crisp';
     changed = true;
   }
   if (typeof cfg.mapCommandToCtrl !== 'boolean') {
@@ -261,6 +263,7 @@ function saveClientConfig(cfg) {
     clientId: cfg.clientId,
     secretHex: cfg.secretHex,
     qualityMode: cfg.qualityMode,
+    macStream: cfg.macStream,
     mapCommandToCtrl: cfg.mapCommandToCtrl,
     streamShortcuts: cfg.streamShortcuts,
     computers: cfg.computers
@@ -579,6 +582,25 @@ function parseHostPort(addressInput) {
   return { host: trimmed, port: ENGINE_TAKEOVER_PORT };
 }
 
+// Probes may finish after a preference change, a new pairing or removal of a PC.
+// Only write connection status for the pairing we actually probed.
+function saveProbeResults(results, adding = false) {
+  const current = loadClientConfig();
+  for (const result of results) {
+    const pc = current.computers.find(c => c.address.toLowerCase() === result.address.toLowerCase());
+    if (!pc) {
+      if (adding) current.computers.push(result);
+      continue;
+    }
+    if (result.tokenHashHex !== pc.tokenHashHex) continue;
+    for (const key of ['online', 'statusUnknown', 'name', 'paired', 'privilege', 'desktop', 'certSha256']) {
+      if (key in result) pc[key] = result[key];
+    }
+  }
+  saveClientConfig(current);
+  return current.computers;
+}
+
 function probeSingleComputer(entry, cfg) {
   return new Promise((resolve) => {
     const { host, port } = parseHostPort(entry.address);
@@ -639,13 +661,46 @@ function registerIpcHandlers() {
         });
       }
     }
-    const { qualityMode, streamShortcuts } = loadClientConfig();
+    const { qualityMode, streamShortcuts, macStream } = loadClientConfig();
     return {
       platform: process.platform,
       isWindows,
       network: getNetworkAddresses(),
-      clientConfig: { qualityMode, streamShortcuts }
+      clientConfig: { qualityMode, streamShortcuts, macStream }
     };
+  });
+
+  ipcMain.handle('settings:stream', (_event, { qualityMode, macStream } = {}) => {
+    const cfg = loadClientConfig();
+    if (qualityMode !== undefined) {
+      if (typeof qualityMode !== 'string' || !Object.hasOwn(QUALITY_KBPS, qualityMode)) throw new Error('Unknown quality.');
+      cfg.qualityMode = qualityMode;
+    }
+    if (process.platform === 'darwin' && macStream) cfg.macStream = macPreferences({ ...cfg.macStream, ...macStream });
+    saveClientConfig(cfg);
+    return { qualityMode: cfg.qualityMode, macStream: cfg.macStream };
+  });
+
+  ipcMain.handle('settings:monitor-keys', async () => {
+    if (process.platform !== 'darwin') return;
+    const answer = await dialog.showMessageBox(mainWindow, {
+      type: 'info', message: 'Switch PC displays with ⌥1 and ⌥2',
+      detail: 'This optional shortcut needs Karabiner-Elements 15.2.3 or newer. Add Orbit’s rules to its library, then enable the ones you want. They only apply while Moonlight is in front. Without Karabiner, use ⌃⌥⇧F1 and ⌃⌥⇧F2.',
+      buttons: ['Add rules', 'Cancel'], cancelId: 1, defaultId: 1
+    });
+    if (answer.response !== 0) return;
+    const dir = path.join(os.homedir(), '.config', 'karabiner', 'assets', 'complex_modifications');
+    const file = 'orbit-moonlight-keys.json';
+    fs.mkdirSync(dir, { recursive: true });
+    try {
+      fs.writeFileSync(path.join(dir, file), fs.readFileSync(path.join(__dirname, file)), { flag: 'wx' });
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+    await dialog.showMessageBox(mainWindow, {
+      type: 'info', message: 'Enable your shortcuts in Karabiner-Elements',
+      detail: 'Under Complex Modifications, choose Add predefined rule and search for Moonlight. Enable display switching or the separate window shortcuts (⌥W and ⌥D). Existing files are left as they are.'
+    });
   });
 
   ipcMain.handle('settings:set-stream-shortcut', (_event, { action, accelerator } = {}) => {
@@ -874,9 +929,7 @@ function registerIpcHandlers() {
   ipcMain.handle('client:list-pcs', async () => {
     const cfg = loadClientConfig();
     const updated = await Promise.all(cfg.computers.map((pc) => probeSingleComputer(pc, cfg)));
-    cfg.computers = updated;
-    saveClientConfig(cfg);
-    return updated;
+    return saveProbeResults(updated);
   });
 
   ipcMain.handle('client:add-pc', async (_event, { address }) => {
@@ -885,7 +938,8 @@ function registerIpcHandlers() {
     const canonical = port === ENGINE_TAKEOVER_PORT ? host : `${host}:${port}`;
     const cfg = loadClientConfig();
     let existing = cfg.computers.find((c) => c.address.toLowerCase() === canonical.toLowerCase());
-    if (!existing) {
+    const adding = !existing;
+    if (adding) {
       existing = {
         address: canonical,
         name: host,
@@ -895,12 +949,9 @@ function registerIpcHandlers() {
         privilege: 'Standard',
         desktop: 'Default'
       };
-      cfg.computers.push(existing);
     }
     const probed = await probeSingleComputer(existing, cfg);
-    Object.assign(existing, probed);
-    saveClientConfig(cfg);
-    return cfg.computers;
+    return saveProbeResults([probed], adding);
   });
 
   ipcMain.handle('client:remove-pc', (_event, { address }) => {
@@ -1049,7 +1100,14 @@ function registerIpcHandlers() {
         if (json.type === 'auth_ok') {
           // Keep the physical PC usable until the Windows curtain lifecycle is repaired.
           writeProtocolFrame(sock, { type: 'privacy_curtain', enabled: false });
-          if (pc) { pc.monitors = json.monitors || []; saveClientConfig(cfg); }
+          if (pc) {
+            const latest = loadClientConfig();
+            const entry = latest.computers.find(c => c.address === pc.address && c.tokenHashHex === pc.tokenHashHex);
+            if (entry) {
+              entry.monitors = json.monitors || [];
+              saveClientConfig(latest);
+            }
+          }
           if (!authResolved) {
             authResolved = true;
             resolve({
@@ -1142,17 +1200,22 @@ function registerIpcHandlers() {
 
   ipcMain.handle('video:start', (_event, options = {}) => queueVideoOperation(async () => {
     if (!sessionAddress) throw new Error('Connect to the PC first.');
+    // Repeated clicks on Open must never stop a player that is already streaming.
+    if (videoSession?.external && videoSession.child) return videoSession.launchInfo;
     if (videoSession) { const old = videoSession; videoSession = null; await old.stop(); }
     const cfg = loadClientConfig();
     const pc = cfg.computers.find(pc => pc.address === sessionAddress);
     if (!pc?.video) throw new Error('GPU streaming is not paired for this PC.');
-    if(['crisp','balanced','low'].includes(options.quality)){cfg.qualityMode=options.quality;saveClientConfig(cfg);}
-    const bitrate = { crisp: 25000, balanced: 12000, low: 6000 }[options.quality] || pc.video.bitrate;
+    if (typeof options.quality === 'string' && Object.hasOwn(QUALITY_KBPS, options.quality) && options.quality !== cfg.qualityMode) {
+      cfg.qualityMode = options.quality;
+      saveClientConfig(cfg);
+    }
+    const bitrate = QUALITY_KBPS[cfg.qualityMode];
     if (process.platform === 'darwin') {
       await closeControlSession();
       const current = videoSession = new NativeVideoSession({
         executable:'/Applications/Moonlight.app/Contents/MacOS/Moonlight',
-        profile:{...pc.video, bitrate, width:options.width, height:options.height}
+        profile: macProfile(pc.video, cfg.macStream, cfg.qualityMode, bitrate)
       });
       current.on('status', status => {
         if (videoSession === current && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('video:status', status);
@@ -1186,7 +1249,8 @@ function registerIpcHandlers() {
     const pid = videoSession.child.pid;
     const helper = path.join(app.isPackaged ? process.resourcesPath : path.join(getRepoOrResourceRoot(),'dist'), 'video-engine', 'orbit-focus-player');
     // A failed focus must not restart a working stream; the check above already catches a closed player.
-    return new Promise(resolve => execFile(helper, [String(pid)], () => resolve({ running: true })));
+    return new Promise(resolve => execFile(helper, [String(pid)], { timeout: 2500 }, error =>
+      resolve({ running: true, focused: !error })));
   });
   ipcMain.handle('video:monitor', (_event, index) => { if(!videoSession || videoSession.external)throw new Error('Switch monitors in the stream window using Ctrl+Option+Shift+F1 or F2.');videoSession.selectMonitor(index);return {ok:true}; });
   ipcMain.on('video:ack', (_event, id) => videoSession?.ack?.(id));

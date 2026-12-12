@@ -1,9 +1,37 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const { NativeVideoSession, streamArgs } = require('../electron/native-video-session');
+const { NativeVideoSession, streamArgs, macPreferences, macProfile } = require('../electron/native-video-session');
 
 const quiet = async () => ''; // never touch the real Moonlight preferences in tests
+
+test('Mac window and video choices reach Moonlight while system shortcuts stay local in a window', () => {
+  for (const [streamSize, resolution, rate] of [
+    ['1080p60', '1920x1080', '60'], ['1080p120', '1920x1080', '120'],
+    ['1440p60', '2560x1440', '60'], ['1440p120', '2560x1440', '120']
+  ]) {
+    const opts = { windowMode: 'windowed', streamSize, crispRate: '40000' };
+    const args = streamArgs(macProfile({host: 'example.test'}, opts, 'crisp', 25000));
+    for (const [name, expected] of Object.entries({
+      '--resolution': resolution, '--fps': rate, '--bitrate': '40000',
+      '--display-mode': 'windowed', '--capture-system-keys': 'fullscreen'
+    })) {
+      assert.equal(args[args.indexOf(name) + 1], expected);
+    }
+    assert.ok(args.includes('--absolute-mouse'));
+  }
+});
+
+test('Mac defaults preserve the paired rate, reject unknown choices and leave lower bitrates alone', () => {
+  const video = Object.freeze({host: 'example.test', fps: 90});
+  const invalid = {streamSize: '4k', windowMode: 'borderless', crispRate: '99999', host: 'other.test'};
+  assert.deepEqual(macPreferences(invalid), macPreferences());
+  const defaults = macProfile(video, invalid, 'crisp', 25000);
+  assert.deepEqual(defaults, { ...video, width: 1920, height: 1080, windowMode: 'fullscreen', systemKeys: 'fullscreen', bitrate: 25000 });
+  for (const [quality, bitrate] of [['balanced', 12000], ['low', 6000]]) {
+    assert.equal(macProfile(video, {crispRate: '40000'}, quality, bitrate).bitrate, bitrate);
+  }
+});
 
 test('native player opens full screen with hardware decode and desktop mouse mapping', () => {
   const args = streamArgs({host:'192.168.1.64',port:48989,fps:120,bitrate:12000});
