@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { EventEmitter } = require('events');
 const { SUNSHINE_BASE_PORT } = require('./ports');
+const { reachable } = require('./native-video-session');
 function xml(text, tag) {
  const value = text.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`))?.[1] || '';
  return value.replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"');
@@ -14,7 +15,7 @@ function request(host, port, identity, serverCertificate, endpoint, params={}) {
  return new Promise((resolve,reject) => {
   const expected = new crypto.X509Certificate(serverCertificate).fingerprint256;
   const query = new URLSearchParams({uniqueid:identity.uniqueid,uuid:crypto.randomUUID().replaceAll('-',''),...params});
-  const req = https.request({host,port,method:'GET',path:`/${endpoint}?${query}`,cert:identity.certificate,key:identity.key,rejectUnauthorized:false,agent:false},res=>{
+  const req = https.request({host,port,method:'GET',path:`/${endpoint}?${query}`,cert:identity.certificate,key:identity.key,rejectUnauthorized:false,agent:false,timeout:7000},res=>{
    let body='';res.setEncoding('utf8');res.on('data',c=>{body+=c;if(body.length>2e6)req.destroy(new Error('Oversized Sunshine response'));});
    res.on('end',()=>{const status=body.match(/status_code="(\d+)"/)?.[1];if(res.statusCode!==200||(status&&status!=='200'))reject(new Error(`Sunshine ${endpoint} failed (${status||res.statusCode})`));else resolve(body);});
   });
@@ -22,24 +23,27 @@ function request(host, port, identity, serverCertificate, endpoint, params={}) {
    if(socket.getPeerCertificate().fingerprint256!==expected)req.destroy(new Error('Video host certificate changed. Pair this PC again.'));
    else req.end();
   }));
-  req.setTimeout(7000,()=>req.destroy(new Error('Video host connection timed out')));req.on('error',reject);
+  // The timeout option above also counts time spent connecting; req.setTimeout only starts once connected.
+  req.on('timeout',()=>req.destroy(new Error('Video host connection timed out')));req.on('error',reject);
  });
 }
 class VideoSession extends EventEmitter {
- constructor({helper,identityPath,profile}) {super();this.helper=helper;this.identityPath=identityPath;this.profile=profile;this.pending=new Set();this.closed=false;this.buffer=Buffer.alloc(0);this.waitingKey=false;}
+ constructor({helper,identityPath,profile,probe=reachable,send=request}) {super();this.helper=helper;this.identityPath=identityPath;this.profile=profile;this.probe=probe;this.send=send;this.pending=new Set();this.closed=false;this.buffer=Buffer.alloc(0);this.waitingKey=false;}
  async start(){
   if(!fs.existsSync(this.helper))throw new Error('Orbit video engine is missing. Reinstall the GPU-enabled Electron build.');
   const identity=JSON.parse(fs.readFileSync(this.identityPath,'utf8'));
-  const p=this.profile;let info;let host=p.host;
+  const p=this.profile;let info;
   const httpsPort=(Number(p.port)||SUNSHINE_BASE_PORT)-5;
-  try {info=await request(host,httpsPort,identity,p.serverCertificate,'serverinfo');}
-  catch(error){if(!p.fallbackHost||error.message.includes('certificate'))throw error;host=p.fallbackHost;info=await request(host,httpsPort,identity,p.serverCertificate,'serverinfo');}
+  // At home the PC's home-network address answers; away from home go straight to the fallback instead of waiting on it.
+  let host=p.fallbackHost&&!(await this.probe(p.host,httpsPort))?p.fallbackHost:p.host;
+  try {info=await this.send(host,httpsPort,identity,p.serverCertificate,'serverinfo');}
+  catch(error){if(!p.fallbackHost||host===p.fallbackHost||error.message.includes('certificate'))throw error;host=p.fallbackHost;info=await this.send(host,httpsPort,identity,p.serverCertificate,'serverinfo');}
   if(this.closed)return;
   const key=crypto.randomBytes(16),iv=Buffer.alloc(16);crypto.randomBytes(4).copy(iv);
   const width=p.width||1920,height=p.height||1080,fps=p.fps||120;
   const bitrate=Math.max(5000,Math.min(60000,p.bitrate||15000));
   const active=Number(xml(info,'currentgame'));
-  const response=await request(host,httpsPort,identity,p.serverCertificate,active?'resume':'launch',{
+  const response=await this.send(host,httpsPort,identity,p.serverCertificate,active?'resume':'launch',{
    appid:String(p.appId),mode:`${width}x${height}x${fps}`,additionalStates:'1',sops:'0',rikey:key.toString('hex'),rikeyid:String(iv.readInt32BE()),localAudioPlayMode:'1',surroundAudioInfo:'196610',remoteControllersBitmap:'0',gcmap:'0',gcpersist:'0',corever:'1'});
   const url=xml(response,'sessionUrl0');if(!url)throw new Error('Sunshine did not return a video session.');
   if(this.closed)return;

@@ -120,4 +120,4 @@ class NativeVideoSession extends EventEmitter {
   // Input belongs exclusively to the native window, never the manager's canvas.
   input() {}
 }
-module.exports = { NativeVideoSession, streamArgs, macPreferences, macProfile };
+module.exports = { NativeVideoSession, streamArgs, macPreferences, macProfile, reachable };
