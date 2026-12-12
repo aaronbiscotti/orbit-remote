@@ -1,5 +1,25 @@
 # Orbit
 
+## Two monitors on a Mac
+
+Choose **Settings → Open stream in → Two Mac Spaces** in Orbit on your Mac. The choice applies on the next stream. It leaves an existing Moonlight session alone. Keep the current setting if you want a single Moonlight window.
+
+Orbit opens two native full-screen windows. Your usual Mac desktop stays available. Use a horizontal trackpad swipe or **Control + ← / →** to change Spaces. macOS controls the order of Spaces. Use Mission Control to rearrange them if necessary.
+
+| While using Orbit | Result |
+| --- | --- |
+| Option + 1 or Option + 2 | Focus a monitor directly, without Karabiner |
+| Move to the top edge and open **Monitors** | Choose a display, return to Orbit, toggle full screen or close both monitors |
+| Control + Option + Shift + S | Show frame rate, network round trip and decoder time in this Space |
+| Control + Option + Shift + Z | Return to the manager with the connection open |
+| Control + Option + Shift + Q or close either monitor | Close both monitors and stop streaming |
+
+Z and Q are the default bindings. You can change them in Settings. macOS keeps Command-Tab and Space navigation. **Send edit keys to PC** maps Command + A/C/V/X/Y/Z to Control on Windows. **Always local** keeps Command shortcuts on the Mac.
+
+One encrypted stream follows the focused monitor. The inactive Space retains its last frame after its first visit. Orbit pauses input during each switch and waits for a fresh decoded keyframe. Sunshine changes the output via its monitor hotkeys and provides no display identifier with each frame. Check the picture before clicking, especially if the PC’s display layout has changed.
+
+This mode uses the Mac’s existing **Orbit GPU pairing** and two cached PC displays. A Moonlight-only pairing does not provide Orbit with the required certificate. **Open Moonlight instead** starts the standard player if these prerequisites are missing, without changing the saved preference.
+
 ## Using Moonlight from a Mac
 
 On a paired PC with GPU streaming, Orbit opens the Desktop in Moonlight. In Orbit Settings, choose **Mac window** for a resizable window with the system title bar. Select **Always local** to keep macOS shortcuts such as Command-Tab even in full screen. This also changes how Command reaches the PC.
@@ -41,7 +61,7 @@ A high-performance, installable **Electron + Native SIMD/SYSTEM Remote OS Takeov
 
 ### 1. Install Orbit
 - **Windows PC**: Run **`Orbit Setup 1.0.0.exe`** (in `dist/electron/` or from GitHub Actions `Orbit-Windows-Installer`) to install the unified Orbit Electron app with the bundled native `Orbit.Host` engine.
-- **Mac**: Open **`Orbit-1.0.0-universal.dmg`** (from GitHub Actions `Orbit-macOS-Installer`) and drag `Orbit.app` to `Applications`.
+- **Mac**: Open **`Orbit-mac-arm64.dmg`** (from GitHub Releases, for Apple Silicon) and drag `Orbit.app` to `Applications`.
 
 ### 2. Set Up Your Windows PC (**Host This PC** tab)
 1. Open **Orbit** on your Windows PC. The bundled native takeover engine (`127.0.0.1:47990` / TLS `47995`) starts automatically.
@@ -71,7 +91,7 @@ npm run smoke
 
 # 4. Build installable packages
 npm run dist:win   # Produces dist/electron/Orbit Setup 1.0.0.exe
-npm run dist:mac   # Produces dist/electron/Orbit-1.0.0-universal.dmg (on macOS)
+npm run dist:mac   # Apple Silicon, requires CMake, Xcode command-line tools and Homebrew openssl@3
 ```
 
 GPL-3.0; see [NOTICE](NOTICE) and [LICENSE](LICENSE).

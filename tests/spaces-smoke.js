@@ -1,6 +1,6 @@
 // Run with Electron on a Mac. No network, host credentials or real PC input.
 // Two solid-color Annex B IDRs from ffmpeg's 128x96 color source (SEI stripped).
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu } = require('electron');
 const assert = require('node:assert/strict');
 const { setTimeout: delay } = require('node:timers/promises');
 const { VideoSession } = require('../electron/video-session');
@@ -43,7 +43,10 @@ async function run() {
   ipcMain.on('space:command', (event, ...args) => session.handle(event.sender, ...args));
   session.on('status', status => console.log('session', status));
   try {
+    const originalMenu = Menu.getApplicationMenu();
     const info = await session.start();
+    session.installMenu(Menu, () => {}, () => session.stop());
+    const menu = Menu.getApplicationMenu().items.find(item => item.label === 'Monitors').submenu;
     console.log('requested', info.requested);
     assert.equal(session.windows.length, 2);
     const [first, second] = session.windows;
@@ -64,14 +67,20 @@ async function run() {
     await until(() => active(first), 'First monitor did not present video');
     const red = await pixel(first);
     assert.ok(red[0] > 200 && red[2] < 50, String(red));
+    const inputs = [];
+    transport.input = event => inputs.push(event);
+    await first.webContents.executeJavaScript(
+      'window.dispatchEvent(new KeyboardEvent("keydown", {code:"KeyA"}))');
+    await until(() => inputs.some(p => p.vk === 65 && p.action === 'down'), 'Focused keyboard event missing');
     // Exercise the built-in keyboard route through the sandboxed preload.
     await first.webContents.executeJavaScript(
       'window.dispatchEvent(new KeyboardEvent("keydown", {code:"Digit2", altKey:true}))');
     await until(() => active(second), 'Second monitor did not present video');
+    assert.ok(inputs.some(p => p.vk === 65 && p.action === 'up'), 'Blur failed to release the key');
     const blue = await pixel(second);
     assert.ok(blue[2] > 200 && blue[0] < 50, String(blue));
     assert.deepEqual(await pixel(first), red);
-    session.focus(0);
+    menu.items[0].click();
     await until(() => active(first), 'Returning to the first Space failed');
     assert.deepEqual(await pixel(second), blue);
     assert.equal(starts, 1);
@@ -79,6 +88,7 @@ async function run() {
     second.close();
     await until(() => first.isDestroyed() && second.isDestroyed(), 'Closing one Space must close both');
     assert.equal(transport.closed, true);
+    assert.equal(Menu.getApplicationMenu(), originalMenu);
     console.log('PASS: two macOS full-screen windows, one stream, decoded distinct frames and preserved inactive canvases.');
   } finally {
     clearInterval(timer);

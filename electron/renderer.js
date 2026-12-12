@@ -558,7 +558,7 @@
       const { spaces, requested } = info;
       streamControls(spaces);
       $('externalStreamStatus').textContent = spaces
-        ? 'The focused monitor is live. The other keeps its last frame.'
+        ? 'Open a monitor to make it live. The other keeps its last frame.'
         : 'Your desktop opens in a separate Moonlight window.';
       $('currentStreamProfile').textContent = 'Requested ' + [requested.resolution, requested.fps + ' fps', requested.kbps / 1000 + ' Mbps', requested.codec].filter(Boolean).join(' · ');
       $('nextStreamHint').classList.add('hidden');

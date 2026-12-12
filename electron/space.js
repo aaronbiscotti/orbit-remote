@@ -28,6 +28,7 @@ orbit.onInit(settings => {
   video.setVisible(false);
   message.textContent = 'Waiting for video…';
 });
+orbit.onCodec(codec => { video.selectedCodec = codec; });
 orbit.onState(active => {
   live = firstFrame = false;
   document.body.classList.remove('live');
@@ -89,6 +90,7 @@ canvas.addEventListener('contextmenu', event => event.preventDefault());
 canvas.addEventListener('wheel', event => {
   event.preventDefault();
   if (!live || !point(event)) return;
+  flushMove();
   const unit = event.deltaMode === 1 ? 40 : event.deltaMode === 2 ? 120 : 1.2;
   const clamp = value => Math.max(-120, Math.min(120, Math.round(value * unit)));
   orbit.input({ type: 'mouse', action: 'wheel', deltaY: clamp(-event.deltaY), deltaX: clamp(event.deltaX) });
@@ -128,6 +130,7 @@ function keyboard(event) {
   event.preventDefault();
   if (vk === 0x14) { key(vk, true); key(vk, false); return; }
   if (metaKey) {
+    if (!down) return;
     // macOS may omit keyup for a Command chord.
     const control = held.has(0x11);
     if (!control) key(0x11, true, 2);

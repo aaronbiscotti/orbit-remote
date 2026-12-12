@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, clipboard, dialog, globalShortcut, powerSaveBlocker, shell } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, clipboard, dialog, globalShortcut, powerSaveBlocker, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -1242,6 +1242,7 @@ function registerIpcHandlers() {
       });
       try {
         const info = await current.start();
+        if (!current.closed && current instanceof SpaceSession) current.installMenu(Menu, releaseStream, closeStream);
         if (!current.closed) setStreamShortcuts(true);
         current.child?.once('close', () => setStreamShortcuts(false));
         return info;

@@ -135,3 +135,17 @@ test('double Open and preference edits preserve the current stream until the pla
   assert.equal(reopened.requested.resolution, '2560x1440');
   assert.equal(reopened.requested.kbps, 40000);
 });
+
+test('Two Mac Spaces persists, validates saved pairing and offers a single-player fallback without overwriting settings', async () => {
+  const { api, calls, saved } = client({ computers: [pc] });
+  await api.setStreamSettings({ macStream: { windowMode: 'spaces' } });
+  assert.equal(saved().macStream.windowMode, 'spaces');
+  await api.connectToPc(pc.address, 'crisp', 0);
+  await assert.rejects(api.startVideo({}), /saved GPU pairing/);
+  assert.equal(calls.length, 0);
+  await api.startVideo({ singleWindow: true });
+  assert.equal(calls.length, 1);
+  assert.equal(saved().macStream.windowMode, 'spaces');
+  await api.startVideo({});
+  assert.equal(calls.length, 1);
+});

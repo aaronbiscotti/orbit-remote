@@ -77,6 +77,7 @@ class VideoSession extends EventEmitter {
  }
  requestKey(){if(!this.lastKeyRequest||Date.now()-this.lastKeyRequest>200){this.command('I');this.lastKeyRequest=Date.now();}}
  ack(id){this.pending.delete(id);if(this.waitingKey)this.requestKey();}
+ discardPending(){this.pending.clear();this.waitingKey=false;}
  selectMonitor(index){
   const mapped = this.profile.monitorMap?.[String(index)];
   if(!Number.isInteger(mapped)||mapped<0||mapped>11)throw new Error('GPU capture is not configured for this display.');

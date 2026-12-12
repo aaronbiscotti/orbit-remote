@@ -11,6 +11,7 @@ function subscribe(name, callback) {
 contextBridge.exposeInMainWorld('orbit', {
   onInit: callback => subscribe('space:init', callback),
   onState: callback => subscribe('space:state', state => { epoch = state.epoch; callback(state.active); }),
+  onCodec: callback => subscribe('space:codec', callback),
   onLive: callback => subscribe('space:live', callback),
   onVideoPacket: callback => subscribe('video:packet', callback),
   onVideoStatus: callback => subscribe('video:status', callback),
