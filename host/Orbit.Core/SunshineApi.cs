@@ -53,11 +53,13 @@ public sealed class SunshineApi : IDisposable
         return document.RootElement.Clone();
     }
 
-    public async Task VerifyLogin() => _ = await Read("api/config");
+    public Task<JsonElement> GetConfig() => Read("api/config");
+
+    public async Task VerifyLogin() => _ = await GetConfig();
 
     public async Task<HostLiveStatus> GetStatus()
     {
-        var root = await Read("api/config");
+        var root = await GetConfig();
         var priv = Get(root, "privilege");
         var desk = Get(root, "desktop");
         var secure = root.TryGetProperty("secureDesktop", out var s) && s.ValueKind == JsonValueKind.True;

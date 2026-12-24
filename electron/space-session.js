@@ -46,7 +46,6 @@ class SpaceSession extends EventEmitter {
     this.transport = transport;
     this.targets = spaceTargets(monitors, transport.profile);
     transport.profile = { ...transport.profile, monitorMap: Object.fromEntries(this.targets.map(t => [t.index, t.output])) };
-    this.external = true;
     this.windows = [];
     this.epoch = 0;
     this.last = 0;
@@ -125,7 +124,7 @@ class SpaceSession extends EventEmitter {
     if (this.closed || !info) throw new Error('Monitor windows closed.');
     if (!this.connected) this.connectionTimer = setTimeout(() => this.finish('The PC did not start streaming. Reopen the stream to try again.'), 20000);
     this.launchInfo = {
-      external: true, spaces: true,
+      spaces: true,
       // An address choice cannot tell us whether Tailscale is using a relay.
       requested: { resolution: `${info.width}x${info.height}`, fps: info.fps, kbps: info.bitrate, codec: info.codec, route: info.alternate ? 'Fallback address' : 'Primary address' }
     };
@@ -241,9 +240,6 @@ class SpaceSession extends EventEmitter {
     Menu.setApplicationMenu(menu);
     this.once('stopped', () => Menu.setApplicationMenu(original));
   }
-
-  // The manager's hidden desktop canvas must never inject input.
-  input() {}
 
   finish(message) {
     if (this.closed) return;

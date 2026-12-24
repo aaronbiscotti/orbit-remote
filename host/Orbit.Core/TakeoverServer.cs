@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net;
@@ -71,24 +70,16 @@ public static class TakeoverFraming
         if (jsonLen <= 0 || jsonLen > MaxJsonBytes || binLen < 0 || binLen > MaxBinaryBytes)
             throw new InvalidDataException($"Invalid frame header lengths: json={jsonLen}, bin={binLen}");
 
-        var rentedJson = ArrayPool<byte>.Shared.Rent(jsonLen);
-        JsonDocument doc;
-        try
-        {
-            if (!await ReadExactAsync(stream, rentedJson.AsMemory(0, jsonLen), ct))
-                return (null, Array.Empty<byte>());
-            doc = JsonDocument.Parse(rentedJson.AsMemory(0, jsonLen));
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(rentedJson);
-        }
+        // JsonDocument retains its input until disposal, even after another message arrives.
+        var jsonBytes = new byte[jsonLen];
+        if (!await ReadExactAsync(stream, jsonBytes, ct))
+            return (null, Array.Empty<byte>());
 
         var binBytes = binLen > 0 ? new byte[binLen] : Array.Empty<byte>();
         if (binLen > 0 && !await ReadExactAsync(stream, binBytes.AsMemory(0, binLen), ct))
             return (null, Array.Empty<byte>());
 
-        return (doc, binBytes);
+        return (JsonDocument.Parse(jsonBytes), binBytes);
     }
 
     private static async Task<bool> ReadExactAsync(Stream stream, Memory<byte> buffer, CancellationToken ct)
@@ -142,8 +133,6 @@ public sealed class TakeoverServer : IAsyncDisposable
     public int AdminPort { get; private set; }
     public int TakeoverPort { get; private set; }
     public string CertificateSha256 => certSha256Hex;
-
-    public Func<int, string, bool, CapturedFrameDelta>? CustomCaptureProvider { get; set; }
 
     private sealed class PendingPairingSession
     {
@@ -400,6 +389,27 @@ public sealed class TakeoverServer : IAsyncDisposable
         }
     }
 
+    // Both status and the older list endpoints expose only the fields used by the host UI.
+    private JsonArray PendingPairingsForUi() =>
+        new JsonArray(pendingPairings.Values.Select(p => (JsonNode)new JsonObject
+        {
+            ["id"] = p.PairingId,
+            ["name"] = p.ClientName,
+            ["address"] = p.Address
+        }).ToArray());
+
+    private JsonArray PairedClientsForUi()
+    {
+        lock (stateLock)
+        {
+            return new JsonArray(LoadStateUnsafe().Clients.Select(c => (JsonNode)new JsonObject
+            {
+                ["uuid"] = c.Uuid,
+                ["name"] = c.Name
+            }).ToArray());
+        }
+    }
+
     private (int StatusCode, string Json) HandleAdminHttpRequest(string method, string path, string? authHeader, string body)
     {
         var cleanPath = path.Trim('/').ToLowerInvariant();
@@ -450,7 +460,7 @@ public sealed class TakeoverServer : IAsyncDisposable
 
         if (method == "GET" && cleanPath == "api/config")
         {
-            var desk = SecureDesktopManager.AttachThreadToInputDesktop();
+            var desk = SecureDesktopManager.GetDesktopState();
             var obj = new JsonObject
             {
                 ["status"] = true,
@@ -459,24 +469,19 @@ public sealed class TakeoverServer : IAsyncDisposable
                 ["privilege"] = SecureDesktopManager.PrivilegeLabel(desk.Privilege),
                 ["desktop"] = desk.Name,
                 ["secureDesktop"] = desk.IsSecureDesktop,
-                ["activeSessions"] = activeSessions.Count
+                ["activeSessions"] = activeSessions.Count,
+                ["pairings"] = PendingPairingsForUi(),
+                ["named_certs"] = PairedClientsForUi()
             };
             return (200, obj.ToJsonString());
         }
 
         if (method == "GET" && cleanPath == "api/pin")
         {
-            var list = pendingPairings.Values.Select(p => (JsonNode)new JsonObject
-            {
-                ["id"] = p.PairingId,
-                ["name"] = p.ClientName,
-                ["address"] = p.Address
-            }).ToArray();
-
             var obj = new JsonObject
             {
                 ["status"] = true,
-                ["pairings"] = new JsonArray(list)
+                ["pairings"] = PendingPairingsForUi()
             };
             return (200, obj.ToJsonString());
         }
@@ -530,21 +535,12 @@ public sealed class TakeoverServer : IAsyncDisposable
 
         if (method == "GET" && cleanPath == "api/clients/list")
         {
-            lock (stateLock)
+            var obj = new JsonObject
             {
-                var state = LoadStateUnsafe();
-                var arr = new JsonArray(state.Clients.Select(c => (JsonNode)new JsonObject
-                {
-                    ["uuid"] = c.Uuid,
-                    ["name"] = c.Name
-                }).ToArray());
-                var obj = new JsonObject
-                {
-                    ["status"] = true,
-                    ["named_certs"] = arr
-                };
-                return (200, obj.ToJsonString());
-            }
+                ["status"] = true,
+                ["named_certs"] = PairedClientsForUi()
+            };
+            return (200, obj.ToJsonString());
         }
 
         if (method == "POST" && cleanPath == "api/clients/unpair")
@@ -726,11 +722,10 @@ public sealed class TakeoverServer : IAsyncDisposable
         using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var sessionToken = sessionCts.Token;
         using var writeLock = new SemaphoreSlim(1, 1);
-        using var inputWakeSignal = new SemaphoreSlim(0, 100);
 
         var serverNonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
-        var desk = SecureDesktopManager.AttachThreadToInputDesktop();
-        var monitors = DesktopCaptureEngine.GetMonitors();
+        var desk = SecureDesktopManager.GetDesktopState();
+        var monitors = MonitorDescriptor.GetMonitors();
 
         await TakeoverFraming.WriteFrameAsync(ssl, new
         {
@@ -748,22 +743,12 @@ public sealed class TakeoverServer : IAsyncDisposable
         var authenticated = false;
         var authenticatedClientId = "";
         var sessionKey = Guid.NewGuid().ToString("N");
-        var selectedMonitor = 0;
-        var selectedQuality = "crisp";
-        var forceFullFrame = true;
-        var lastAckedSeq = 0L;
-        var lastSentSeq = 0L;
-        var lastAckTime = DateTime.UtcNow;
-        long boostUntil = 0;
-        var buttonsHeld = 0;
-        // File and process requests run one at a time, in order, off the reader loop,
-        // so input and frame acks never wait behind a folder listing or a download.
+        // Preserve file and process request order while keeping the control channel responsive.
         var slowWork = Task.CompletedTask;
         void RunInBackground(Func<Task> work) =>
             slowWork = slowWork.ContinueWith(async _ => { try { await work(); } catch { } }, sessionToken,
                 TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
         var shellCwd = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        Task? streamLoopTask = null;
 
         try
         {
@@ -781,7 +766,7 @@ public sealed class TakeoverServer : IAsyncDisposable
                     {
                         var clientId = root.TryGetProperty("clientId", out var cid) ? cid.GetString() ?? "" : "";
                         var isPaired = IsClientPaired(clientId);
-                        var currentDesk = SecureDesktopManager.AttachThreadToInputDesktop();
+                        var currentDesk = SecureDesktopManager.GetDesktopState();
                         await TakeoverFraming.WriteFrameAsync(ssl, new
                         {
                             type = "probe_result",
@@ -791,7 +776,7 @@ public sealed class TakeoverServer : IAsyncDisposable
                             privilege = SecureDesktopManager.PrivilegeLabel(currentDesk.Privilege),
                             desktop = currentDesk.Name,
                             secureDesktop = currentDesk.IsSecureDesktop,
-                            monitors = DesktopCaptureEngine.GetMonitors()
+                            monitors = MonitorDescriptor.GetMonitors()
                         }, null, writeLock, sessionToken);
                         continue;
                     }
@@ -853,13 +838,6 @@ public sealed class TakeoverServer : IAsyncDisposable
                         var clientId = root.TryGetProperty("clientId", out var cid) ? cid.GetString() ?? "" : "";
                         var clientName = root.TryGetProperty("clientName", out var cname) ? cname.GetString() ?? "Mac" : "Mac";
                         var proofHex = root.TryGetProperty("proof", out var pr) ? pr.GetString() ?? "" : "";
-                        if (root.TryGetProperty("quality", out var qProp) && qProp.GetString() is string q && q.Length > 0)
-                            selectedQuality = q;
-                        if (root.TryGetProperty("monitor", out var mProp) && mProp.TryGetInt32(out var mIdx))
-                            selectedMonitor = mIdx;
-                        // Connections opened only for files, terminal or processes ask the PC not to grab the screen.
-                        var wantsStream = !(root.TryGetProperty("stream", out var stProp) && stProp.ValueKind == JsonValueKind.False);
-
                         if (!VerifyClientAuthProof(clientId, serverNonce, proofHex))
                         {
                             await TakeoverFraming.WriteFrameAsync(ssl, new { type = "auth_error", error = "Device authentication failed. Re-pair your Mac in Orbit Host." }, null, writeLock, sessionToken);
@@ -876,7 +854,7 @@ public sealed class TakeoverServer : IAsyncDisposable
                             SessionCts = sessionCts
                         };
 
-                        var curDesk = SecureDesktopManager.AttachThreadToInputDesktop();
+                        var curDesk = SecureDesktopManager.GetDesktopState();
                         await TakeoverFraming.WriteFrameAsync(ssl, new
                         {
                             type = "auth_ok",
@@ -884,70 +862,8 @@ public sealed class TakeoverServer : IAsyncDisposable
                             privilege = SecureDesktopManager.PrivilegeLabel(curDesk.Privilege),
                             desktop = curDesk.Name,
                             secureDesktop = curDesk.IsSecureDesktop,
-                            monitors = DesktopCaptureEngine.GetMonitors(),
-                            privacyCurtain = DisplayTakeoverManager.IsPrivacyCurtainActive
+                            monitors = MonitorDescriptor.GetMonitors()
                         }, null, writeLock, sessionToken);
-
-                        forceFullFrame = true;
-                        if (wantsStream) streamLoopTask = Task.Run(async () =>
-                        {
-                            using var captureEngine = new DesktopCaptureEngine();
-                            while (!sessionToken.IsCancellationRequested)
-                            {
-                                try
-                                {
-                                    var started = Environment.TickCount64;
-                                    // Backpressure: at most two frames awaiting the client's ack (or a send after 2 s with no ack).
-                                    var canSend = lastSentSeq - lastAckedSeq < 2 || (DateTime.UtcNow - lastAckTime).TotalMilliseconds > 2000;
-                                    if (canSend)
-                                    {
-                                        // Clear the request only when it was seen, so one arriving right now is not lost.
-                                        var reqFull = forceFullFrame;
-                                        if (reqFull) forceFullFrame = false;
-                                        var delta = CustomCaptureProvider != null
-                                            ? CustomCaptureProvider(selectedMonitor, selectedQuality, reqFull)
-                                            : captureEngine.CaptureNextDelta(selectedMonitor, selectedQuality, reqFull);
-
-                                        if (delta.Tiles.Count > 0)
-                                        {
-                                            lastSentSeq = delta.Sequence;
-                                            lastAckTime = DateTime.UtcNow;
-                                            await TakeoverFraming.WriteFrameAsync(ssl, new
-                                            {
-                                                type = "frame",
-                                                seq = delta.Sequence,
-                                                screenW = delta.ScreenWidth,
-                                                screenH = delta.ScreenHeight,
-                                                desktop = delta.DesktopName,
-                                                secureDesktop = delta.IsSecureDesktop,
-                                                privilege = delta.Privilege,
-                                                cursorX = delta.CursorX,
-                                                cursorY = delta.CursorY,
-                                                full = delta.FullFrame,
-                                                tiles = delta.Tiles.Select(t => new
-                                                {
-                                                    x = t.X,
-                                                    y = t.Y,
-                                                    w = t.W,
-                                                    h = t.H,
-                                                    offset = t.Offset,
-                                                    length = t.Length,
-                                                    format = t.Format
-                                                })
-                                            }, delta.Payload, writeLock, sessionToken);
-                                        }
-                                    }
-
-                                    // Check about 30 times a second, or every 8 ms for a moment after a key, click or scroll
-                                    // so the app's repaint shows up quickly. Count from the start of this capture, not its end.
-                                    var interval = Environment.TickCount64 < boostUntil ? 8 : 33;
-                                    var wait = (int)Math.Max(1, interval - (Environment.TickCount64 - started));
-                                    await inputWakeSignal.WaitAsync(wait, sessionToken);
-                                }
-                                catch (OperationCanceledException) { break; }
-                                catch { await Task.Delay(100, sessionToken); }
-                            }
-                        }, sessionToken);
                         continue;
                     }
 
@@ -959,14 +875,6 @@ public sealed class TakeoverServer : IAsyncDisposable
 
                     switch (type)
                     {
-                        case "frame_ack":
-                            if (root.TryGetProperty("seq", out var seqProp) && seqProp.TryGetInt64(out var ackSeq))
-                            {
-                                lastAckedSeq = Math.Max(lastAckedSeq, ackSeq);
-                                SignalWake(inputWakeSignal);
-                            }
-                            break;
-
                         case "ssh_key":
                         {
                             // Only a paired, logged-in device gets here. Its key is tagged with its own Orbit id.
@@ -975,88 +883,10 @@ public sealed class TakeoverServer : IAsyncDisposable
                             break;
                         }
 
-                        case "mouse":
-                        {
-                            var action = root.TryGetProperty("action", out var a) ? a.GetString() ?? "move" : "move";
-                            var x = root.TryGetProperty("x", out var xp) && xp.TryGetDouble(out var xv) ? xv : 0.5;
-                            var y = root.TryGetProperty("y", out var yp) && yp.TryGetDouble(out var yv) ? yv : 0.5;
-                            var button = root.TryGetProperty("button", out var bp) ? bp.GetString() ?? "left" : "left";
-                            var dx = root.TryGetProperty("deltaX", out var dxp) && dxp.TryGetInt32(out var dxv) ? dxv : 0;
-                            var dy = root.TryGetProperty("deltaY", out var dyp) && dyp.TryGetInt32(out var dyv) ? dyv : 0;
-                            DesktopInputInjector.InjectMouse(selectedMonitor, action, x, y, button, dx, dy);
-                            if (action == "down") buttonsHeld++;
-                            else if (action is "up" or "release") buttonsHeld = Math.Max(0, buttonsHeld - 1);
-                            // Plain hover moves don't trigger a screen grab; clicks, drags and scrolls do, then re-check quickly.
-                            if (action != "move" || buttonsHeld > 0)
-                            {
-                                boostUntil = Environment.TickCount64 + 100;
-                                SignalWake(inputWakeSignal);
-                            }
-                            break;
-                        }
-
-                        case "key":
-                        {
-                            var action = root.TryGetProperty("action", out var a) ? a.GetString() ?? "press" : "press";
-                            var vk = (ushort)(root.TryGetProperty("vk", out var vp) && vp.TryGetInt32(out var vv) ? vv : 0);
-                            var ctrl = root.TryGetProperty("ctrl", out var cp) && cp.GetBoolean();
-                            var alt = root.TryGetProperty("alt", out var ap) && ap.GetBoolean();
-                            var shift = root.TryGetProperty("shift", out var sp) && sp.GetBoolean();
-                            var win = root.TryGetProperty("win", out var wp) && wp.GetBoolean();
-                            DesktopInputInjector.InjectKey(action, vk, ctrl, alt, shift, win);
-                            boostUntil = Environment.TickCount64 + 100;
-                            SignalWake(inputWakeSignal);
-                            break;
-                        }
-
-                        case "text":
-                        {
-                            var text = root.TryGetProperty("text", out var tp) ? tp.GetString() ?? "" : "";
-                            DesktopInputInjector.InjectText(text);
-                            boostUntil = Environment.TickCount64 + 100;
-                            SignalWake(inputWakeSignal);
-                            break;
-                        }
-
                         case "sas":
                         {
                             var ok = SecureDesktopManager.SendSecureAttentionSequence();
-                            forceFullFrame = true;
-                            SignalWake(inputWakeSignal);
                             await TakeoverFraming.WriteFrameAsync(ssl, new { type = "sas_result", ok }, null, writeLock, sessionToken);
-                            break;
-                        }
-
-                        case "display_config":
-                        {
-                            if (root.TryGetProperty("monitor", out var mp) && mp.TryGetInt32(out var mIdx))
-                                selectedMonitor = mIdx;
-                            if (root.TryGetProperty("quality", out var qp) && qp.GetString() is string q && q.Length > 0)
-                                selectedQuality = q;
-                            if (root.TryGetProperty("width", out var wp) && wp.TryGetInt32(out var reqW) &&
-                                root.TryGetProperty("height", out var hp) && hp.TryGetInt32(out var reqH) &&
-                                reqW >= 800 && reqH >= 600)
-                            {
-                                _ = DisplayTakeoverManager.SetResolution(reqW, reqH);
-                            }
-                            if (root.TryGetProperty("restoreResolution", out var rp) && rp.GetBoolean())
-                            {
-                                DisplayTakeoverManager.RestoreResolution();
-                            }
-                            forceFullFrame = true;
-                            SignalWake(inputWakeSignal);
-                            break;
-                        }
-
-                        case "privacy_curtain":
-                        {
-                            var enabled = root.TryGetProperty("enabled", out var ep) && ep.GetBoolean();
-                            DisplayTakeoverManager.SetPrivacyCurtain(enabled);
-                            await TakeoverFraming.WriteFrameAsync(ssl, new
-                            {
-                                type = "privacy_curtain_result",
-                                enabled = DisplayTakeoverManager.IsPrivacyCurtainActive
-                            }, null, writeLock, sessionToken);
                             break;
                         }
 
@@ -1071,7 +901,6 @@ public sealed class TakeoverServer : IAsyncDisposable
                         {
                             var text = root.TryGetProperty("text", out var tp) ? tp.GetString() ?? "" : "";
                             RemoteOsController.SetClipboardText(text);
-                            SignalWake(inputWakeSignal);
                             break;
                         }
 
@@ -1230,8 +1059,6 @@ public sealed class TakeoverServer : IAsyncDisposable
                         {
                             var action = root.TryGetProperty("action", out var ap) ? ap.GetString() ?? "" : "";
                             var ok = RemoteOsController.ExecutePowerAction(action);
-                            forceFullFrame = true;
-                            SignalWake(inputWakeSignal);
                             await TakeoverFraming.WriteFrameAsync(ssl, new { type = "sys_power_result", ok, action }, null, writeLock, sessionToken);
                             break;
                         }
@@ -1243,25 +1070,7 @@ public sealed class TakeoverServer : IAsyncDisposable
         {
             sessionCts.Cancel();
             activeSessions.TryRemove(sessionKey, out _);
-            if (authenticated && activeSessions.IsEmpty)
-            {
-                DisplayTakeoverManager.SetPrivacyCurtain(false);
-                DisplayTakeoverManager.RestoreResolution();
-            }
-            if (streamLoopTask != null)
-            {
-                try { await streamLoopTask; } catch { }
-            }
         }
-    }
-
-    private static void SignalWake(SemaphoreSlim sem)
-    {
-        try
-        {
-            if (sem.CurrentCount == 0) sem.Release();
-        }
-        catch { }
     }
 
     private bool IsClientPaired(string clientId)

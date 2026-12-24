@@ -1,5 +1,4 @@
 using Orbit.Core;
-using System.Drawing;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -14,7 +13,7 @@ void Check(bool result, string message) { assertions++; if (!result) throw new E
 async Task Reject(Func<Task> action) { try { await action(); } catch (Exception) { assertions++; return; } throw new Exception("Expected a rejected action."); }
 
 // =============================================================================
-// 1. Original 24 Setup, Authentication, Pairing, Revocation & Host Assertions
+// 1. Setup, authentication, pairing, revocation and host status
 // =============================================================================
 var fake = new FakeHandler();
 using var api = new SunshineApi(fake, "owner", "private password");
@@ -72,65 +71,43 @@ if (OperatingSystem.IsWindows()) {
 }
 
 // =============================================================================
-// 2. Dirty-Tile Zero-Idle-Bitrate, AVX2 SIMD Diffing & Tight Bounding-Box Crop
+// 2. Control channel and the monitor metadata consumed by Two Mac Spaces
 // =============================================================================
-using var captureEngine = new DesktopCaptureEngine();
-using (var syntheticScreen = new Bitmap(384, 256))
+void CheckMonitors(JsonElement message)
 {
-    using (var g = Graphics.FromImage(syntheticScreen))
+    var monitors = message.GetProperty("monitors");
+    Check(monitors.GetArrayLength() > 0, "Clients need a display even when discovery falls back to the primary screen.");
+    var index = 0;
+    foreach (var display in monitors.EnumerateArray())
     {
-        g.Clear(Color.FromArgb(16, 18, 24));
+        Check(display.GetProperty("Index").GetInt32() == index++, "Monitor indices must match the saved Windows display order.");
+        Check(!string.IsNullOrEmpty(display.GetProperty("Name").GetString()), "A monitor needs a name.");
+        Check(display.GetProperty("Width").GetInt32() > 0 && display.GetProperty("Height").GetInt32() > 0,
+            "Monitor dimensions must be positive.");
+        Check(display.GetProperty("Left").TryGetInt32(out _) && display.GetProperty("Top").TryGetInt32(out _),
+            "Monitor offsets must be signed coordinates.");
+        Check(display.GetProperty("Primary").ValueKind is JsonValueKind.True or JsonValueKind.False,
+            "Two Mac Spaces requires a Boolean Primary field.");
     }
-    var firstDelta = captureEngine.ComputeDeltaFromBitmap(syntheticScreen, "Default", false, "SYSTEM", 100, 100, "crisp", forceFullFrame: true);
-    Check(firstDelta.FullFrame && firstDelta.Tiles.Count == 2 && firstDelta.Payload.Length > 0, "Initial full frame must encode all 2 (2x1) 256x256 tiles.");
-
-    var staticDelta = captureEngine.ComputeDeltaFromBitmap(syntheticScreen, "Default", false, "SYSTEM", 100, 100, "crisp", forceFullFrame: false);
-    Check(!staticDelta.FullFrame && staticDelta.Tiles.Count == 0 && staticDelta.Payload.Length == 0, "Static screen must produce 0 dirty tiles and 0 bytes (zero idle bitrate).");
-
-    // Modify only a 20x20 region inside tile (col=1, row=0 -> X=128..256, Y=0..128)
-    using (var g = Graphics.FromImage(syntheticScreen))
-    {
-        using var brush = new SolidBrush(Color.FromArgb(183, 197, 255));
-        g.FillRectangle(brush, 150, 30, 20, 20);
-    }
-    var singleTileDelta = captureEngine.ComputeDeltaFromBitmap(syntheticScreen, "Default", false, "SYSTEM", 155, 35, "crisp", forceFullFrame: false);
-    Check(!singleTileDelta.FullFrame && singleTileDelta.Tiles.Count == 1, "Single region update must only transmit 1 dirty patch.");
-    var patch = singleTileDelta.Tiles[0];
-    Check(patch.X >= 128 && patch.X <= 150 && patch.Y >= 0 && patch.Y <= 30 && patch.W <= 32 && patch.H <= 32,
-        $"SIMD tight bounding-box crop must shrink the 128x128 macro-tile down to the ~20x20 modified region (got {patch.X},{patch.Y} {patch.W}x{patch.H}).");
 }
 
-// Benchmark 1920x1080 SIMD static frame diff speed
-using (var fullHdScreen = new Bitmap(1920, 1080))
+using (var messages = new MemoryStream())
+using (var gate = new SemaphoreSlim(1, 1))
 {
-    _ = captureEngine.ComputeDeltaFromBitmap(fullHdScreen, "Default", false, "SYSTEM", 500, 500, "crisp", forceFullFrame: true);
-    var sw = System.Diagnostics.Stopwatch.StartNew();
-    const int iterations = 50;
-    for (var i = 0; i < iterations; i++)
-    {
-        var diff = captureEngine.ComputeDeltaFromBitmap(fullHdScreen, "Default", false, "SYSTEM", 500, 500, "crisp", forceFullFrame: false);
-        if (diff.Tiles.Count != 0) throw new Exception("Expected 0 dirty tiles on static 1080p frame.");
-    }
-    sw.Stop();
-    var avgMs = sw.Elapsed.TotalMilliseconds / iterations;
-    Console.WriteLine($"BENCHMARK: 1920x1080 AVX2 Vector256 SIMD frame diff averaged {avgMs:F3} ms/frame ({1000.0 / Math.Max(0.001, avgMs):F0} fps capacity).");
+    await TakeoverFraming.WriteFrameAsync(messages, new { type = "first" }, null, gate, CancellationToken.None);
+    await TakeoverFraming.WriteFrameAsync(messages, new { type = "later" }, null, gate, CancellationToken.None);
+    messages.Position = 0;
+    using var first = (await TakeoverFraming.ReadFrameAsync(messages, CancellationToken.None)).Json;
+    using var later = (await TakeoverFraming.ReadFrameAsync(messages, CancellationToken.None)).Json;
+    Check(first?.RootElement.GetProperty("type").GetString() == "first" &&
+        later?.RootElement.GetProperty("type").GetString() == "later",
+        "Reading the next message must not overwrite a control document still in use.");
 }
 
-// =============================================================================
-// 3. End-to-End Live OS-Takeover Server, Pinned TLS, Pairing & Remote Control
-// =============================================================================
 var tempConfigDir = Path.Combine(Path.GetTempPath(), "orbit-takeover-e2e-" + Guid.NewGuid().ToString("N"));
 try
 {
-    using var testScreen = new Bitmap(256, 128);
-    using (var g = Graphics.FromImage(testScreen)) g.Clear(Color.FromArgb(24, 28, 38));
-    var syntheticEngine = new DesktopCaptureEngine();
-
-    await using var server = new TakeoverServer(tempConfigDir, adminPort: 0, takeoverPort: 0)
-    {
-        CustomCaptureProvider = (_, quality, forceFull) =>
-            syntheticEngine.ComputeDeltaFromBitmap(testScreen, "Winlogon", true, "SYSTEM", 64, 64, quality, forceFull)
-    };
+    await using var server = new TakeoverServer(tempConfigDir, adminPort: 0, takeoverPort: 0);
     server.Start();
 
     var certPath = Path.Combine(tempConfigDir, "credentials", "cacert.pem");
@@ -162,6 +139,7 @@ try
         var (helloDoc, _) = await TakeoverFraming.ReadFrameAsync(pairSsl, CancellationToken.None);
         Check(helloDoc != null && helloDoc.RootElement.GetProperty("type").GetString() == "hello", "Server must send hello frame upon TLS connect.");
         var certSha = helloDoc!.RootElement.GetProperty("certSha256").GetString()!;
+        CheckMonitors(helloDoc.RootElement);
         helloDoc.Dispose();
         Check(certSha == server.CertificateSha256, "Hello frame must report exact server certificate SHA-256.");
 
@@ -169,7 +147,8 @@ try
         await TakeoverFraming.WriteFrameAsync(pairSsl, new { type = "probe", clientId, clientName = "Aaron-MacBook" }, null, writeLock, CancellationToken.None);
         var (probeDoc, _) = await TakeoverFraming.ReadFrameAsync(pairSsl, CancellationToken.None);
         Check(probeDoc != null && !probeDoc.RootElement.GetProperty("paired").GetBoolean(), "Unpaired Mac must receive paired=false on probe.");
-        probeDoc!.Dispose();
+        CheckMonitors(probeDoc!.RootElement);
+        probeDoc.Dispose();
 
         // Send cryptographic pairing request
         var commitment = TakeoverFraming.ComputePairingCommitment(pin, certSha, clientId, tokenHashHex);
@@ -191,6 +170,15 @@ try
         }
         Check(livePending.Count == 1 && livePending[0].Name == "Aaron-MacBook", "Orbit Host must list pending Mac pairing request.");
 
+        var pendingStatus = await liveApi.GetConfig();
+        var pendingEntry = pendingStatus.GetProperty("pairings").EnumerateArray().Single();
+        Check(pendingEntry.GetProperty("id").GetString() == livePending[0].Id &&
+            pendingEntry.GetProperty("name").GetString() == livePending[0].Name &&
+            pendingEntry.GetProperty("address").GetString() == livePending[0].Address &&
+            pendingEntry.EnumerateObject().Count() == 3,
+            "Status must match the pending list and omit pairing secrets.");
+        Check(pendingStatus.GetProperty("named_certs").GetArrayLength() == 0, "Pending clients are not paired yet.");
+
         // Entering wrong PIN on PC must fail cryptographically
         await Reject(() => liveApi.Pair(livePending[0].Id, "0000", "Aaron-MacBook"));
 
@@ -203,6 +191,17 @@ try
 
     var pairedClients = await liveApi.Clients();
     Check(pairedClients.Count == 1 && pairedClients[0].Id == clientId, "Paired Mac must persist in host client list.");
+
+    var pairedStatus = await liveApi.GetConfig();
+    var pairedEntry = pairedStatus.GetProperty("named_certs").EnumerateArray().Single();
+    Check(pairedEntry.GetProperty("uuid").GetString() == clientId &&
+        pairedEntry.GetProperty("name").GetString() == pairedClients[0].Name &&
+        pairedEntry.EnumerateObject().Count() == 2,
+        "Status must expose only the paired client's ID and name.");
+    Check(pairedStatus.GetProperty("pairings").GetArrayLength() == 0, "Approved requests must leave the pending list.");
+    Check(pairedStatus.EnumerateObject().All(field => field.Name is "status" or "engine" or "takeoverPort"
+        or "privilege" or "desktop" or "secureDesktop" or "activeSessions" or "pairings" or "named_certs"),
+        "Status must not include host credentials.");
 
     // Connect authenticated OS Takeover session from paired Mac
     using (var sessionTcp = new TcpClient())
@@ -224,23 +223,19 @@ try
             clientId,
             clientName = "Aaron-MacBook",
             proof,
+            // Older clients may request a stream. This channel must stay control-only.
+            stream = true,
             quality = "crisp",
             monitor = 0
         }, null, writeLock, CancellationToken.None);
 
         var (authDoc, _) = await TakeoverFraming.ReadFrameAsync(sessionSsl, CancellationToken.None);
         Check(authDoc != null && authDoc.RootElement.GetProperty("type").GetString() == "auth_ok", "Valid channel-bound HMAC proof must authenticate takeover session.");
-        authDoc!.Dispose();
-
-        // Read initial full dirty-tile frame (simulated on Winlogon UAC Secure Desktop)
-        var (frameDoc, frameBin) = await TakeoverFraming.ReadFrameAsync(sessionSsl, CancellationToken.None);
-        Check(frameDoc != null && frameDoc.RootElement.GetProperty("type").GetString() == "frame", "Authenticated session must receive initial desktop tile frame.");
-        Check(frameDoc!.RootElement.GetProperty("secureDesktop").GetBoolean() && frameDoc.RootElement.GetProperty("desktop").GetString() == "Winlogon", "Frame metadata must report UAC Secure Desktop (Winlogon) state.");
-        Check(frameBin.Length > 0 && frameDoc.RootElement.GetProperty("tiles").GetArrayLength() == 1, "256x128 screen must arrive as 1 dirty tile.");
-        var seq = frameDoc.RootElement.GetProperty("seq").GetInt64();
-        frameDoc.Dispose();
-
-        await TakeoverFraming.WriteFrameAsync(sessionSsl, new { type = "frame_ack", seq }, null, writeLock, CancellationToken.None);
+        CheckMonitors(authDoc!.RootElement);
+        Check(!string.IsNullOrWhiteSpace(authDoc.RootElement.GetProperty("desktop").GetString()) &&
+            authDoc.RootElement.GetProperty("secureDesktop").ValueKind is JsonValueKind.True or JsonValueKind.False,
+            "Desktop status must be available without streaming.");
+        authDoc.Dispose();
 
         // Test Remote PowerShell Command Execution over Takeover Session
         await TakeoverFraming.WriteFrameAsync(sessionSsl, new
@@ -251,21 +246,12 @@ try
             command = "Write-Output 'ORBIT_REMOTE_OS_OK'"
         }, null, writeLock, CancellationToken.None);
 
-        string cmdOut = "";
-        for (var i = 0; i < 10; i++)
-        {
-            var (msgDoc, _) = await TakeoverFraming.ReadFrameAsync(sessionSsl, CancellationToken.None);
-            if (msgDoc == null) break;
-            using (msgDoc)
-            {
-                if (msgDoc.RootElement.GetProperty("type").GetString() == "exec_result")
-                {
-                    cmdOut = msgDoc.RootElement.GetProperty("stdout").GetString() ?? "";
-                    break;
-                }
-            }
-        }
-        Check(cmdOut.Contains("ORBIT_REMOTE_OS_OK"), "Remote PowerShell execution must return stdout over takeover channel.");
+        var (cmdDoc, cmdBin) = await TakeoverFraming.ReadFrameAsync(sessionSsl, CancellationToken.None);
+        Check(cmdDoc != null && cmdDoc.RootElement.GetProperty("type").GetString() == "exec_result" && cmdBin.Length == 0,
+            "The first message after authentication must be the requested control response without desktop data.");
+        Check(cmdDoc!.RootElement.GetProperty("stdout").GetString()?.Contains("ORBIT_REMOTE_OS_OK") == true,
+            "Remote PowerShell execution must return stdout over the control channel.");
+        cmdDoc.Dispose();
 
         // Test Remote File Upload & Download over Takeover Session
         var remoteTestFile = Path.Combine(tempConfigDir, "uploaded-from-mac.txt");
@@ -298,7 +284,7 @@ finally
 }
 
 // =============================================================================
-// 4. SSH access for paired devices: add, replace, reject and remove keys
+// 3. SSH access for paired devices: add, replace, reject and remove keys
 // =============================================================================
 {
     var macKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJYyYYQrVmCXPutbo51rHlc9KAXzYkk5SWu29taQTNpb orbit-mac";
@@ -317,7 +303,7 @@ finally
     Console.WriteLine("PASS: SSH keys of paired devices are added, replaced, rejected when malformed, and removed on unpair.");
 }
 
-Console.WriteLine($"PASS: {assertions} setup, authentication, pairing, revocation, dirty-tile zero-idle-bitrate, UAC secure desktop, and remote OS takeover assertions.");
+Console.WriteLine($"PASS: {assertions} setup, authentication, pairing, revocation, display metadata and remote administration assertions.");
 
 if (args.Length == 2 && args[0] == "--probe-host") {
     using var live = new SunshineApi("orbit-invalid-test-user", "deliberately-invalid", args[1]);

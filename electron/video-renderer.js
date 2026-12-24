@@ -75,7 +75,7 @@ class OrbitVideo {
   const now=performance.now(),seconds=(now-this.started)/1000;
   if(!this.visible){this.started=now;this.received=0;this.rendered=0;return;}
   const stats={receivedFps:Math.round(this.received/seconds),renderedFps:Math.round(this.rendered/seconds),networkMs:this.network?.rtt||0,jitterMs:this.network?.variance||0,decodeMs:Math.round((this.decodeTime||0)*10)/10,hostMs:this.hostLatency||0};
-  this.callbacks.stats(stats);orbit.videoMetrics(stats);this.started=now;this.received=0;this.rendered=0;
+  this.callbacks.stats(stats);this.started=now;this.received=0;this.rendered=0;
  }
  setVisible(visible){
   if(this.visible===visible)return;

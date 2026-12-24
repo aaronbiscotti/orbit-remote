@@ -44,7 +44,7 @@
       <span id="settingsCommitBadge" class="popover-badge">v1.0 · Live</span>
     </div>
 
-    <div class="popover-group">
+    <div class="popover-group mac-only">
       <span class="popover-label">Stream quality</span>
       <div id="settingsQualitySegment" class="segmented-pills">
         <button type="button" class="seg-btn active" data-quality="crisp">Crisp</button>
@@ -53,7 +53,7 @@
       </div>
     </div>
 
-    <div class="popover-divider"></div>
+    <div class="popover-divider mac-only"></div>
 
     <div class="popover-rows">
       <label class="setting-row mac-only">
@@ -120,7 +120,7 @@
       </div>
 
       <div class="setting-row host-only">
-        <span class="setting-name">Admin &amp; UAC service</span>
+        <span class="setting-name">Administrator service</span>
         <button id="settingsRepairAdminBtn" type="button" class="soft-pill-btn sh-btn-sm">Re-apply</button>
       </div>
 
@@ -228,12 +228,12 @@
           </div>
 
           <div class="soft-card settings-card">
-            <div id="adminRowItem" class="setting-row interactive-row" role="button" tabindex="0" title="Click to verify or re-apply Administrator & UAC service. This also turns on SSH for your paired Macs (home network and Tailscale only).">
+            <div id="adminRowItem" class="setting-row interactive-row" role="button" tabindex="0" title="Enable the administrator service or check its status. This also turns on SSH for your paired Macs (home network and Tailscale only).">
               <span class="setting-name">
                 <svg class="row-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
                 </svg>
-                <span>Administrator &amp; UAC</span>
+                <span>Administrator service</span>
               </span>
               <div class="setting-right">
                 <span id="adminStatusIcon" class="hidden"></span>
@@ -313,7 +313,7 @@
   </div>
 
   <!-- ===================================================================== -->
-  <!-- ACTIVE REMOTE SESSION SHELL (Full-Window Takeover Workspace)          -->
+  <!-- ACTIVE REMOTE SESSION                                                -->
   <!-- ===================================================================== -->
   <div id="sessionView" class="session-shell hidden">
     <header class="session-header">
@@ -322,7 +322,6 @@
           ← Back
         </button>
         <span id="headerTitle" class="session-title">Remote PC</span>
-        <span id="uacAlertBadge" class="uac-pill hidden">UAC / Lock Screen</span>
       </div>
 
       <div class="pill-tabs">
@@ -333,45 +332,40 @@
       </div>
 
       <div class="row-gap-sm">
-        <span id="videoStats" class="sh-badge hidden"></span>
-        <select id="sessionMonitorSelect" class="sh-select" aria-label="Remote display" title="Choose the Windows monitor">
-          <option value="0">Display 1</option>
-        </select>
-        <select id="sessionQualitySelect" class="sh-select" title="Quality">
+        <select id="sessionQualitySelect" class="sh-select mac-only hidden" aria-label="Stream quality">
           <option value="crisp">Crisp</option>
           <option value="balanced" selected>Balanced</option>
           <option value="low">Low Data</option>
         </select>
-        <button id="fitWindowBtn" class="soft-pill-btn sh-btn-sm">Fit Display</button>
-        <button id="curtainBtn" class="soft-pill-btn sh-btn-sm hidden" disabled>Blank PC</button>
         <button id="sasBtn" class="soft-pill-btn sh-btn-sm">Ctrl+Alt+Del</button>
       </div>
     </header>
 
-    <!-- Tab 1: Desktop Canvas -->
+    <!-- Tab 1: Desktop -->
     <div id="tabDesktop" class="session-pane">
-      <div id="desktopViewport" class="desktop-viewport" tabindex="0">
-        <canvas id="desktopCanvas"></canvas>
-        <div id="externalStreamPanel" class="desktop-overlay hidden">
-          <h2 id="streamHeading">Desktop in its own window</h2>
-          <p id="externalStreamStatus" role="status">Opening stream window…</p>
-          <p id="currentStreamProfile" class="footer-muted"></p>
-          <p id="nextStreamHint" class="footer-muted hidden">Your changes will apply next time you open the stream.</p>
-          <div class="monitor-actions">
-            <button id="openStreamWindowBtn" class="accent-pill-btn">Open stream window</button>
-            <button id="openSecondSpace" class="accent-pill-btn hidden">Monitor 2</button>
-            <button id="useSingleWindow" class="soft-pill-btn hidden">Open Moonlight instead</button>
-          </div>
-          <p id="spacesHelp" class="footer-muted hidden">Swipe between Spaces or press Option + 1 / 2. Hold Control + Option + Shift and press M for game mouse or S for performance. Esc releases the mouse. Close either monitor to end both.</p>
-          <p class="footer-muted"><span id="streamShortcutHint"></span> Change both in Settings.</p>
-          <p class="footer-muted" id="moonlightKeys">Hold Control + Option + Shift. X toggles the window, D minimizes it and F1 / F2 switch PC displays. Add Fn for media keys.</p>
-          <p class="footer-muted" id="moonlightStats">With the same modifiers, M switches between game and desktop mouse, C toggles the local pointer, N toggles the PC pointer and S shows performance.</p>
-          <p class="footer-muted">Files and Terminal stay here in Orbit.</p>
+      <div id="connectingPanel" class="desktop-panel" role="status">Connecting to PC…</div>
+      <div id="controlOnlyPanel" class="desktop-panel hidden">
+        <h2>Connected for remote management</h2>
+        <p>Use Terminal, Files or Processes to manage this PC.</p>
+        <p class="footer-muted mac-only">For desktop video, first pair Moonlight on this Mac with Sunshine on the PC.</p>
+        <button id="openPairedMoonlight" class="accent-pill-btn mac-only">Open Moonlight</button>
+        <p class="footer-muted host-only">For desktop video, connect to Sunshine in the Moonlight app.</p>
+      </div>
+      <div id="externalStreamPanel" class="desktop-panel hidden">
+        <h2 id="streamHeading">Desktop in its own window</h2>
+        <p id="externalStreamStatus" role="status">Opening stream window…</p>
+        <p id="currentStreamProfile" class="footer-muted"></p>
+        <p id="nextStreamHint" class="footer-muted hidden">Your changes will apply next time you open the stream.</p>
+        <div class="monitor-actions">
+          <button id="openStreamWindowBtn" class="accent-pill-btn">Open stream window</button>
+          <button id="openSecondSpace" class="accent-pill-btn hidden">Monitor 2</button>
+          <button id="useSingleWindow" class="soft-pill-btn hidden">Open Moonlight instead</button>
         </div>
-        <div id="desktopLoadingOverlay" class="desktop-overlay">
-          <div class="sh-spinner"></div>
-          <div class="footer-muted">Connecting to remote desktop...</div>
-        </div>
+        <p id="spacesHelp" class="footer-muted hidden">Swipe between Spaces or press Option + 1 / 2. Hold Control + Option + Shift and press M for game mouse or S for performance. Esc releases the mouse. Close either monitor to end both.</p>
+        <p class="footer-muted"><span id="streamShortcutHint"></span> Change both in Settings.</p>
+        <p class="footer-muted" id="moonlightKeys">Hold Control + Option + Shift. X toggles the window, D minimizes it and F1 / F2 switch PC displays. Add Fn for media keys.</p>
+        <p class="footer-muted" id="moonlightStats">With the same modifiers, M switches between game and desktop mouse, C toggles the local pointer, N toggles the PC pointer and S shows performance.</p>
+        <p class="footer-muted">Files and Terminal stay here in Orbit.</p>
       </div>
     </div>
 
@@ -457,9 +451,7 @@
     </div>
   </div>
 
-  <script src="video-renderer.js"></script>
   <script src="shortcut-keys.js"></script>
-  <script src="windows-input.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

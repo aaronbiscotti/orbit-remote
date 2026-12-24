@@ -11,7 +11,7 @@ const local = createRequire(path.join(source, 'main.js'));
 const read = name => fs.readFileSync(path.join(source, name), 'utf8');
 
 // Exercise the actual preload, IPC handlers and player with in-memory storage and no real sockets.
-function client(config = {}, confirmation = 1, platform = 'darwin') {
+function client(config = {}, confirmation = 1, platform = 'darwin', hostApi) {
   const handlers = new Map(), calls = [], probes = [];
   let store = JSON.stringify(config), api;
   const files = new Map();
@@ -19,8 +19,8 @@ function client(config = {}, confirmation = 1, platform = 'darwin') {
     dialog: { showMessageBox: async () => ({ response: confirmation }) },
     app: { requestSingleInstanceLock: () => true, setAppUserModelId() {}, on() {}, whenReady: () => ({ then() {} }), getPath: () => 'test' },
     globalShortcut: { register: () => true, unregister() {} },
-    ipcMain: { handle: (name, fn) => handlers.set(name, fn), on() {} },
-    ipcRenderer: { invoke: async (name, data) => handlers.get(name)({}, data) },
+    ipcMain: { handle: (name, fn) => handlers.set(name, fn), on: (name, fn) => handlers.set(name, fn) },
+    ipcRenderer: { invoke: async (name, data) => handlers.get(name)({}, data), send: (name, data) => handlers.get(name)({}, data) },
     contextBridge: { exposeInMainWorld: (_, value) => { api = value; } },
   };
   const disk = {
@@ -55,13 +55,20 @@ function client(config = {}, confirmation = 1, platform = 'darwin') {
   function load(name, suffix = '') {
     const module = { exports: {} };
     vm.runInNewContext(read(name) + suffix, {
-      module, require: id => mocks[id] || local(id), __dirname: source,
+      module, hostApi, require: id => mocks[id] || local(id), __dirname: source,
       process: { platform, argv: [] }, Buffer, console, setTimeout: () => {}, clearTimeout
     }, { filename: name });
     return module.exports;
   }
   mocks['./native-video-session'] = load('native-video-session.js');
-  load('main.js', '\nregisterIpcHandlers();');
+  load('main.js', `
+    if (hostApi) {
+      hostAdminCredentials = {};
+      cachedHostPaths = {};
+      adminApiRequest = hostApi;
+    }
+    registerIpcHandlers();
+  `);
   load('preload.js');
   return { api, calls, files, probes, saved: () => JSON.parse(store) };
 }
@@ -85,19 +92,35 @@ test('offline control permits a video attempt only for paired GPU Macs with cach
     assert.equal(result.canTryVideo, allowed);
     assert.equal(saved().computers[0].canTryVideo, undefined);
     if (allowed) {
-      const session = await api.connectToPc(result.address, 'balanced', 0);
-      assert.equal(session.videoExternal, true);
+      const session = await api.connectToPc(result.address);
+      assert.equal(session.videoAvailable, true);
       assert.equal(probes.length, 1, 'no second control connection');
     }
   }
 });
 
-test('uncached GPU displays are fetched without starting tile capture, while legacy PCs still stream', async () => {
+test('one host status request includes the device lists, with fallback for older Windows services', async () => {
+  for (const modern of [true, false]) {
+    const requests = [], pairings = [{ id: 'pending' }], named_certs = [{ uuid: 'saved' }];
+    const { api } = client({}, 1, 'win32', async (method, route) => {
+      assert.equal(method, 'GET');
+      requests.push(route);
+      if (route === 'api/config') return { data: { status: true, ...(modern && { pairings, named_certs }) } };
+      return { data: route === 'api/pin' ? { pairings } : { named_certs } };
+    });
+    const status = await api.getHostStatus();
+    assert.deepEqual(status.pendingPairs, pairings);
+    assert.deepEqual(status.pairedClients, named_certs);
+    assert.deepEqual(requests, modern ? ['api/config'] : ['api/config', 'api/pin', 'api/clients/list']);
+  }
+});
+
+test('control sessions never request desktop images or send desktop input', async () => {
   const { writeProtocolFrame } = local('./protocol');
-  for (const video of [pc.video, null]) {
-    const entry = { ...pc, paired: true, video, monitors: [] };
-    const { api, probes, saved } = client({ computers: [entry] });
-    const pending = api.connectToPc(pc.address, 'balanced', 0);
+  for (const [platform, video] of [['darwin', pc.video], ['darwin', null], ['win32', pc.video]]) {
+    const entry = { ...pc, address: 'example.test:49000', paired: true, video, monitors: [] };
+    const { api, probes, saved, calls } = client({ computers: [entry] }, 1, platform);
+    const pending = api.connectToPc(entry.address);
     await new Promise(setImmediate);
     const socket = probes[0], sent = [];
     socket.getPeerCertificate = () => ({ fingerprint256: 'AA:BB' });
@@ -106,10 +129,29 @@ test('uncached GPU displays are fetched without starting tile capture, while leg
     const receive = msg => writeProtocolFrame({ write: chunk => socket.emit('data', chunk) }, msg);
     receive({ type: 'hello', nonce: 'test' });
     assert.equal(sent[0].type, 'auth');
-    assert.equal(sent[0].stream, !video);
+    assert.equal(sent[0].stream, false);
+    assert.equal(sent[0].quality, undefined);
+    assert.equal(sent[0].monitor, undefined);
     receive({ type: 'auth_ok', monitors: pc.monitors });
-    assert.equal((await pending).videoExternal, Boolean(video));
+    const { videoAvailable } = await pending;
+    assert.equal(videoAvailable, platform === 'darwin' && Boolean(video));
     assert.deepEqual(saved().computers[0].monitors, pc.monitors);
+    assert.deepEqual(sent.map(p => p.type), ['auth']);
+    if (videoAvailable) continue;
+
+    for (const type of ['mouse', 'key', 'text', 'display_config', 'frame_ack', 'proc_list', 'sas']) {
+      await api.send({ type });
+    }
+    assert.deepEqual(sent.map(p => p.type), ['auth', 'proc_list', 'sas']);
+    assert.equal(calls.length, 0);
+    if (platform === 'darwin') {
+      await assert.rejects(api.startVideo({}), /Moonlight/);
+      await api.startVideo({ singleWindow: true });
+      assert.equal(calls[0].args[1], 'example.test:48989');
+      assert.equal(saved().computers[0].video, null);
+    } else {
+      await assert.rejects(api.startVideo({ singleWindow: true }), /separately/);
+    }
   }
 });
 
@@ -121,7 +163,7 @@ test('Mac launch settings survive reopening, and lower quality cannot inherit th
   await api.setStreamSettings({ qualityMode: 'balanced', macStream: { streamSize: '1440p60', crispRate: '40000' } });
   await assert.rejects(api.setStreamSettings({qualityMode: 'unknown'}), /Unknown quality/);
   const reopened = client(session.saved());
-  await reopened.api.connectToPc(pc.address, 'balanced', 0);
+  await reopened.api.connectToPc(pc.address);
   const { requested } = await reopened.api.startVideo({quality: 'balanced'});
   assert.equal(requested.resolution, '2560x1440');
   assert.equal(requested.fps, 60);
@@ -165,7 +207,7 @@ test('slow PC discovery cannot replace changed preferences or restore a removed 
 
 test('double Open and preference edits preserve the current stream until the player exits', async () => {
   const { api, calls } = client({ computers: [pc] });
-  await api.connectToPc(pc.address, 'crisp', 0);
+  await api.connectToPc(pc.address);
   const [first, second] = await Promise.all([api.startVideo({}), api.startVideo({})]);
   assert.equal(calls.length, 1);
   assert.equal(second.requested.resolution, first.requested.resolution);
@@ -185,7 +227,7 @@ test('Two Mac Spaces persists, validates saved pairing and offers a single-playe
   const { api, calls, saved } = client({ computers: [pc] });
   await api.setStreamSettings({ macStream: { windowMode: 'spaces' } });
   assert.equal(saved().macStream.windowMode, 'spaces');
-  await api.connectToPc(pc.address, 'crisp', 0);
+  await api.connectToPc(pc.address);
   await assert.rejects(api.startVideo({}), /saved GPU pairing/);
   assert.equal(calls.length, 0);
   await api.startVideo({ singleWindow: true });

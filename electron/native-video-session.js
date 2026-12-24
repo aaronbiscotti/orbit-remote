@@ -72,7 +72,7 @@ class NativeVideoSession extends EventEmitter {
   constructor({ executable, profile, spawnProcess = spawn, exec = run, probe = reachable }) {
     super(); this.executable = executable; this.profile = profile; this.spawnProcess = spawnProcess;
     this.exec = exec; this.probe = probe;
-    this.external = true; this.closed = false;
+    this.closed = false;
   }
   async start() {
     if (!fs.existsSync(this.executable)) throw new Error('Install Moonlight in Applications to open the stream window.');
@@ -99,7 +99,6 @@ class NativeVideoSession extends EventEmitter {
       });
     });
     this.launchInfo = {
-      external: true,
       requested: {
         resolution: args[args.indexOf('--resolution') + 1],
         fps: Number(args[args.indexOf('--fps') + 1]),
@@ -117,7 +116,5 @@ class NativeVideoSession extends EventEmitter {
     await this.exited;
     clearTimeout(timer);
   }
-  // Input belongs exclusively to the native window, never the manager's canvas.
-  input() {}
 }
 module.exports = { NativeVideoSession, streamArgs, macPreferences, macProfile, reachable };

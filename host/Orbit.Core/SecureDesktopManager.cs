@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
@@ -17,25 +16,11 @@ public enum PrivilegeTier
 public sealed record DesktopState(string Name, bool IsSecureDesktop, PrivilegeTier Privilege);
 
 /// <summary>
-/// Manages Windows desktop attachment across WinSta0\Default (normal desktop) and
-/// WinSta0\Winlogon (UAC Administrator Prompts and Windows Lock/Login Screen),
-/// plus Session 0 -> Active Console Session SYSTEM worker spawning and Service Control.
+/// Reports Windows desktop status and manages the console session agent and Ctrl+Alt+Del.
 /// </summary>
 public static class SecureDesktopManager
 {
     private const uint DESKTOP_READOBJECTS = 0x0001;
-    private const uint DESKTOP_CREATEWINDOW = 0x0002;
-    private const uint DESKTOP_CREATEMENU = 0x0004;
-    private const uint DESKTOP_HOOKCONTROL = 0x0008;
-    private const uint DESKTOP_JOURNALRECORD = 0x0010;
-    private const uint DESKTOP_JOURNALPLAYBACK = 0x0020;
-    private const uint DESKTOP_ENUMERATE = 0x0040;
-    private const uint DESKTOP_WRITEOBJECTS = 0x0080;
-    private const uint DESKTOP_SWITCHDESKTOP = 0x0100;
-    private const uint DESKTOP_ALL_ACCESS = DESKTOP_READOBJECTS | DESKTOP_CREATEWINDOW | DESKTOP_CREATEMENU |
-        DESKTOP_HOOKCONTROL | DESKTOP_JOURNALRECORD | DESKTOP_JOURNALPLAYBACK | DESKTOP_ENUMERATE |
-        DESKTOP_WRITEOBJECTS | DESKTOP_SWITCHDESKTOP;
-
     private const int UOI_NAME = 2;
 
     public static PrivilegeTier CurrentPrivilegeTier()
@@ -59,27 +44,17 @@ public static class SecureDesktopManager
         _ => "Standard"
     };
 
-    /// <summary>
-    /// Queries the active input desktop (WinSta0\Default or WinSta0\Winlogon when a UAC prompt
-    /// or Lock Screen is active) and attaches the calling thread to that desktop so GDI capture
-    /// and SendInput operate directly on UAC prompts and login screens.
-    /// </summary>
-    public static DesktopState AttachThreadToInputDesktop()
+    // Sunshine owns input. Query the active desktop without attaching the worker thread.
+    public static DesktopState GetDesktopState()
     {
         var tier = CurrentPrivilegeTier();
         if (!OperatingSystem.IsWindows())
             return new DesktopState("Default", false, tier);
 
-        var hInputDesk = OpenInputDesktop(0, false, DESKTOP_ALL_ACCESS);
+        var hInputDesk = OpenInputDesktop(0, false, DESKTOP_READOBJECTS);
         if (hInputDesk == IntPtr.Zero)
         {
-            // Fallback: try read/switch access to at least identify whether Winlogon is active
-            hInputDesk = OpenInputDesktop(0, false, DESKTOP_READOBJECTS | DESKTOP_SWITCHDESKTOP | DESKTOP_WRITEOBJECTS);
-        }
-
-        if (hInputDesk == IntPtr.Zero)
-        {
-            // If OpenInputDesktop fails with Access Denied on an unelevated process, a UAC prompt or lock screen is active!
+            // Access denied can indicate a UAC prompt or lock screen.
             var err = Marshal.GetLastWin32Error();
             var likelySecure = err == 5; // ERROR_ACCESS_DENIED
             return new DesktopState(likelySecure ? "Winlogon" : "Default", likelySecure, tier);
@@ -89,13 +64,6 @@ public static class SecureDesktopManager
         {
             var name = QueryDesktopName(hInputDesk);
             var isSecure = string.Equals(name, "Winlogon", StringComparison.OrdinalIgnoreCase);
-
-            var currentDesk = GetThreadDesktop(GetCurrentThreadId());
-            var currentName = currentDesk != IntPtr.Zero ? QueryDesktopName(currentDesk) : "";
-            if (!string.Equals(currentName, name, StringComparison.OrdinalIgnoreCase))
-            {
-                _ = SetThreadDesktop(hInputDesk);
-            }
 
             return new DesktopState(string.IsNullOrEmpty(name) ? "Default" : name, isSecure, tier);
         }
@@ -138,8 +106,7 @@ public static class SecureDesktopManager
     }
 
     /// <summary>
-    /// Configures Windows UAC policy on request so Administrator elevation prompts can also be interacted
-    /// with cleanly and SoftwareSASGeneration is enabled.
+    /// Enables software Ctrl+Alt+Del for the Windows service.
     /// </summary>
     public static void ConfigureTakeoverPolicies()
     {
@@ -159,9 +126,7 @@ public static class SecureDesktopManager
     }
 
     /// <summary>
-    /// Called from the Session 0 SYSTEM service (OrbitHostService) to launch `Orbit.Host.exe --session-agent`
-    /// inside the active physical console session running as NT AUTHORITY\SYSTEM so it has full access to
-    /// both WinSta0\Default and WinSta0\Winlogon (UAC Secure Desktop & Lock Screen).
+    /// Starts the Windows service's agent in the active console session.
     /// </summary>
     public static int SpawnSystemAgentInConsoleSession(string executablePath, string arguments, string workingDirectory)
     {
@@ -200,7 +165,7 @@ public static class SecureDesktopManager
                     throw new Win32Exception(Marshal.GetLastWin32Error(), "SetTokenInformation(TokenSessionId) failed.");
                 }
 
-                // Grant TokenUIAccess = 1 (class 26) so input injection bypasses UIPI across all windows
+                // Preserve the service agent's existing UI access for SendSAS.
                 var uiAccess = 1;
                 _ = SetTokenInformation(primaryToken, 26, ref uiAccess, sizeof(int));
 
@@ -283,19 +248,10 @@ public static class SecureDesktopManager
     private static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
 
     [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool SetThreadDesktop(IntPtr hDesktop);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern IntPtr GetThreadDesktop(uint dwThreadId);
-
-    [DllImport("user32.dll", SetLastError = true)]
     private static extern bool CloseDesktop(IntPtr hDesktop);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool GetUserObjectInformationW(IntPtr hObj, int nIndex, byte[] pvInfo, int nLength, out int lpnLengthNeeded);
-
-    [DllImport("kernel32.dll")]
-    private static extern uint GetCurrentThreadId();
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCurrentProcess();

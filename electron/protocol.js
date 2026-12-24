@@ -5,7 +5,7 @@ function writeProtocolFrame(socket, jsonObj, binaryBuffer = null) {
   const json = JSON.stringify(jsonObj);
   const jsonLen = Buffer.byteLength(json);
   const bin = binaryBuffer ? (Buffer.isBuffer(binaryBuffer) ? binaryBuffer : Buffer.from(binaryBuffer)) : null;
-  // Header and JSON in one write: a mouse move becomes one TLS record and one packet instead of two.
+  // Header and JSON in one write: avoid splitting small control messages across TLS records.
   const head = Buffer.allocUnsafe(8 + jsonLen);
   head.writeInt32BE(jsonLen, 0);
   head.writeInt32BE(bin ? bin.length : 0, 4);

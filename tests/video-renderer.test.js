@@ -3,7 +3,7 @@ function setup(){
  const ack=[],events={},requests=[];
  class Decoder{constructor(callbacks){this.callbacks=callbacks;this.state='unconfigured';this.decodeQueueSize=0;}configure(config){this.config=config;this.state='configured';}decode(chunk){requests.push(chunk);}close(){this.state='closed';}}
  class AudioContext{constructor(){this.state='running';}resume(){this.state='running';return Promise.resolve();}suspend(){this.state='suspended';return Promise.resolve();}close(){return Promise.resolve();}}
- const context={window:{},performance:{now:()=>1000},setInterval:()=>1,clearInterval:()=>{},VideoDecoder:Decoder,AudioDecoder:Decoder,AudioContext,EncodedVideoChunk:class{constructor(v){Object.assign(this,v)}},EncodedAudioChunk:class{},orbit:{onVideoPacket:f=>(events.packet=f,()=>{}),onVideoStatus:f=>(events.status=f,()=>{}),ackVideo:id=>ack.push(id),requestVideoKeyframe:()=>ack.push('IDR'),videoMetrics:()=>{}}};
+ const context={window:{},performance:{now:()=>1000},setInterval:()=>1,clearInterval:()=>{},VideoDecoder:Decoder,AudioDecoder:Decoder,AudioContext,EncodedVideoChunk:class{constructor(v){Object.assign(this,v)}},EncodedAudioChunk:class{},orbit:{onVideoPacket:f=>(events.packet=f,()=>{}),onVideoStatus:f=>(events.status=f,()=>{}),ackVideo:id=>ack.push(id),requestVideoKeyframe:()=>ack.push('IDR')}};
  vm.runInNewContext(fs.readFileSync(require.resolve('../electron/video-renderer.js'),'utf8'),context);
  const v=new context.window.OrbitVideo({getContext:()=>({drawImage(){}})},{frame(){},error(){},stats(){}},'hevc');return {v,ack,events,requests};
 }

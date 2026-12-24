@@ -2,7 +2,7 @@
   "name": "orbit-remote",
   "productName": "Orbit",
   "version": "1.0.0",
-  "description": "High-performance Remote OS Takeover for Windows and macOS",
+  "description": "Manage Windows PCs and stream their desktops to macOS with Moonlight",
   "main": "electron/main.js",
   "author": "Aaron Tang",
   "license": "GPL-3.0-only",

@@ -17,7 +17,6 @@ contextBridge.exposeInMainWorld('orbit', {
   onVideoStatus: callback => subscribe('video:status', callback),
   ackVideo: id => send('ack', id),
   requestVideoKeyframe: () => send('keyframe'),
-  videoMetrics: () => {},
   drawn: () => send('drawn'),
   monitor: index => send('monitor', index),
   visibility: visible => send(visible ? 'visible' : 'hidden'),

@@ -101,7 +101,7 @@ test('discard old output and deltas, wait for a drawn keyframe, accept input onl
   first.handle('drawn');
   second.handle('input', down);
   session.handle({}, 'input', session.epoch, down);
-  session.input(down);
+  assert.equal(session.input, undefined);
   first.handle('input', down);
   assert.equal(commands.filter(c => c === 'K 65 1 0').length, 1);
   assert.deepEqual(first.packets(), [4]);

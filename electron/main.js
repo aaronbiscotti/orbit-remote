@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, clipboard, dialog, globalShortcut, powerSaveBlocker, shell } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, clipboard, dialog, globalShortcut, powerSaveBlocker } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -93,7 +93,7 @@ function ensureWindowsHostPrepared(force = false) {
     }
   }
 
-  // Copy native AVX2 SIMD + SYSTEM UAC engine binaries into runtime/sunshine/Sunshine
+  // Refresh the bundled Windows control service, preserving its configuration.
   const srcEngine = fs.existsSync(path.join(resourceRoot, 'engine', 'Orbit.Host.exe'))
     ? path.join(resourceRoot, 'engine')
     : path.join(resourceRoot, 'dist', 'Orbit-Host');
@@ -200,14 +200,9 @@ function ensureWindowsHostPrepared(force = false) {
   } catch {}
 
   cachedHostPaths = {
-    workRoot,
     runtimeDir,
-    configDir,
     configFile,
     agentExe,
-    certFile: path.join(credDir, 'cacert.pem'),
-    stateFile,
-    adminPrefFile: path.join(configDir, 'administrator-control.enabled'),
     scriptsDir: scriptsDest
   };
   return cachedHostPaths;
@@ -243,10 +238,6 @@ function loadClientConfig() {
     cfg.qualityMode = cfg.qualityMode === 'smooth' ? 'low' : 'crisp';
     changed = true;
   }
-  if (typeof cfg.mapCommandToCtrl !== 'boolean') {
-    cfg.mapCommandToCtrl = true;
-    changed = true;
-  }
   cfg.streamShortcuts = Object.fromEntries(Object.entries(DEFAULT_STREAM_SHORTCUTS).map(([action, fallback]) =>
     [action, isValidAccelerator(cfg.streamShortcuts?.[action]) ? cfg.streamShortcuts[action] : fallback]));
   cfg.tokenHashHex = crypto
@@ -265,7 +256,6 @@ function saveClientConfig(cfg) {
     secretHex: cfg.secretHex,
     qualityMode: cfg.qualityMode,
     macStream: cfg.macStream,
-    mapCommandToCtrl: cfg.mapCommandToCtrl,
     streamShortcuts: cfg.streamShortcuts,
     computers: cfg.computers
   };
@@ -344,32 +334,19 @@ const { writeProtocolFrame, FrameAccumulator } = require('./protocol');
 // Windows Host Engine & Admin Loopback API Client
 // ============================================================================
 let hostAdminCredentials = null; // { username, password }
-let cachedFirewallAllowed = false;
-let firewallCheckedOnce = false;
 const loopbackHttpsAgent = new https.Agent({
   keepAlive: true,
   maxSockets: 6,
   rejectUnauthorized: false
 });
 
-function getExpectedHostCertSha256(certFile) {
-  if (!certFile || !fs.existsSync(certFile)) return null;
-  try {
-    const pem = fs.readFileSync(certFile, 'utf8');
-    const cert = new crypto.X509Certificate(pem);
-    return cert.fingerprint256.replace(/:/g, '').toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
-function adminApiRequest(method, apiPath, bodyObj = null, customCreds = null) {
+function adminApiRequest(method, apiPath, bodyObj = null) {
   return new Promise((resolve, reject) => {
     const paths = ensureWindowsHostPrepared();
     if (!paths) {
       return reject(new Error('Host engine is starting up. Please wait a moment.'));
     }
-    const creds = customCreds || hostAdminCredentials;
+    const creds = hostAdminCredentials;
     const headers = { 'Content-Type': 'application/json' };
     if (creds && creds.username) {
       headers['Authorization'] =
@@ -470,28 +447,6 @@ function runPowerShellCheck(scriptPath) {
   });
 }
 
-function runElevatedPowerShellScript(scriptPath) {
-  return new Promise((resolve, reject) => {
-    if (!isWindows || !fs.existsSync(scriptPath)) {
-      return reject(new Error('Helper script not found.'));
-    }
-    const escaped = scriptPath.replace(/'/g, "''");
-    const innerCmd = `& '${escaped}'`;
-    const encoded = Buffer.from(innerCmd, 'utf16le').toString('base64');
-    const outerCmd = `$p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','${encoded}'; exit $p.ExitCode`;
-
-    execFile(
-      'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', outerCmd],
-      { windowsHide: true },
-      (err) => {
-        if (err) return reject(new Error('Windows administrator approval was cancelled or failed.'));
-        resolve(true);
-      }
-    );
-  });
-}
-
 // ============================================================================
 // Active Client Takeover Session State
 // ============================================================================
@@ -520,7 +475,7 @@ function releaseStream() {
 }
 function closeStream() {
   const session = videoSession;
-  if (!session?.external) return;
+  if (!session) return;
   releaseStream();
   queueVideoOperation(async () => {
     await session.stop(); // Asks Moonlight to quit, and force-quits it if it hasn't after 2.5 seconds.
@@ -548,10 +503,11 @@ function macAcceptsShortcut(accelerator) {
 }
 
 async function ensureControlSession() {
-  if(!sessionAddress)throw new Error('No active PC session.');
-  if(sessionSocket && !sessionSocket.destroyed)return;
-  if(!controlConnecting)controlConnecting=connectControlSession({address:sessionAddress,quality:'low',monitor:0,stream:false}).finally(()=>{controlConnecting=null;});
-  await controlConnecting;
+  if (!sessionAddress) throw new Error('No active PC session.');
+  if (controlConnecting) return controlConnecting;
+  if (sessionSocket && !sessionSocket.destroyed) return;
+  controlConnecting = connectControlSession(sessionAddress).finally(() => { controlConnecting = null; });
+  return controlConnecting;
 }
 
 async function closeRemoteSession() {
@@ -567,7 +523,6 @@ function closeControlSession() {
   return new Promise((resolve) => {
     const timer = setTimeout(() => { sock.destroy(); resolve(); }, 800);
     sock.once('close', () => { clearTimeout(timer); resolve(); });
-    writeProtocolFrame(sock, { type: 'privacy_curtain', enabled: false });
     sock.end();
   });
 }
@@ -658,21 +613,11 @@ function probeSingleComputer(entry, cfg) {
 // ============================================================================
 function registerIpcHandlers() {
   ipcMain.handle('app:info', async () => {
-    if (isWindows) {
-      const paths = ensureWindowsHostPrepared();
-      startLocalWindowsEngineIfNeeded();
-      if (paths && !firewallCheckedOnce) {
-        firewallCheckedOnce = true;
-        runPowerShellCheck(path.join(paths.scriptsDir, 'check-firewall.ps1')).then((allowed) => {
-          cachedFirewallAllowed = allowed;
-        });
-      }
-    }
+    if (isWindows) startLocalWindowsEngineIfNeeded();
     const { qualityMode, streamShortcuts, macStream } = loadClientConfig();
     return {
       platform: process.platform,
       isWindows,
-      network: getNetworkAddresses(),
       clientConfig: { qualityMode, streamShortcuts, macStream }
     };
   });
@@ -727,37 +672,24 @@ function registerIpcHandlers() {
   // --- Windows Host Mode Handlers ---
   ipcMain.handle('host:get-status', async () => {
     if (!isWindows) return { supported: false };
-    const paths = ensureWindowsHostPrepared();
+    ensureWindowsHostPrepared();
 
-    let configured = true;
-    let savedUsername = hostAdminCredentials?.username || 'orbit';
     let running = false;
-    let unlocked = false;
     let privilege = 'Standard';
-    let desktop = 'Default';
     let activeSessions = 0;
     let pendingPairs = [];
     let pairedClients = [];
 
     if (hostAdminCredentials) {
       try {
-        const [cfgRes, pinRes, cliRes] = await Promise.all([
-          adminApiRequest('GET', 'api/config'),
-          adminApiRequest('GET', 'api/pin'),
-          adminApiRequest('GET', 'api/clients/list')
-        ]);
-        running = true;
-        if (cfgRes.data && cfgRes.data.status) {
-          unlocked = true;
-          privilege = cfgRes.data.privilege || 'Standard';
-          desktop = cfgRes.data.desktop || 'Default';
-          activeSessions = cfgRes.data.activeSessions || 0;
-        }
-        if (pinRes.data && Array.isArray(pinRes.data.pairings)) {
-          pendingPairs = pinRes.data.pairings;
-        }
-        if (cliRes.data && Array.isArray(cliRes.data.named_certs)) {
-          pairedClients = cliRes.data.named_certs;
+        const { data } = await adminApiRequest('GET', 'api/config');
+        running = Boolean(data?.status);
+        if (running) {
+          privilege = data.privilege || 'Standard';
+          activeSessions = data.activeSessions || 0;
+          // An older installed service may outlive an Electron update.
+          pendingPairs = data.pairings ?? (await adminApiRequest('GET', 'api/pin')).data.pairings ?? [];
+          pairedClients = data.named_certs ?? (await adminApiRequest('GET', 'api/clients/list')).data.named_certs ?? [];
         }
       } catch (err) {
         if (String(err.message).includes('Unauthorized')) {
@@ -770,97 +702,15 @@ function registerIpcHandlers() {
       running = await startLocalWindowsEngineIfNeeded();
     }
 
-    if (!firewallCheckedOnce && paths) {
-      firewallCheckedOnce = true;
-      runPowerShellCheck(path.join(paths.scriptsDir, 'check-firewall.ps1')).then((allowed) => {
-        cachedFirewallAllowed = allowed;
-      });
-    }
-
     return {
       supported: true,
       running,
-      configured,
-      savedUsername,
-      unlocked,
-      firewallAllowed: cachedFirewallAllowed,
       privilege,
-      desktop,
       activeSessions,
       pendingPairs,
       pairedClients,
       network: getNetworkAddresses()
     };
-  });
-
-  ipcMain.handle('host:unlock', async (_event, { username, password }) => {
-    const cleanUser = String(username || '').trim();
-    const cleanPass = String(password || '');
-    if (!cleanUser || cleanUser.includes(':') || !cleanPass) {
-      throw new Error('Enter a valid username and password.');
-    }
-
-    await startLocalWindowsEngineIfNeeded();
-    const paths = ensureWindowsHostPrepared();
-    let configured = false;
-    if (paths && fs.existsSync(paths.stateFile)) {
-      try {
-        const st = JSON.parse(fs.readFileSync(paths.stateFile, 'utf8'));
-        configured = Boolean(st.username);
-      } catch {}
-    }
-
-    if (!configured) {
-      if (cleanPass.length < 12) {
-        throw new Error('Choose a password of at least 12 characters.');
-      }
-      const res = await adminApiRequest(
-        'POST',
-        'api/password',
-        {
-          currentUsername: '',
-          currentPassword: '',
-          newUsername: cleanUser,
-          newPassword: cleanPass,
-          confirmNewPassword: cleanPass
-        },
-        { username: cleanUser, password: cleanPass }
-      );
-      if (!res.data || !res.data.status) {
-        throw new Error('Could not save initial Orbit Host password.');
-      }
-    }
-
-    const verifyRes = await adminApiRequest('GET', 'api/config', null, {
-      username: cleanUser,
-      password: cleanPass
-    });
-    if (!verifyRes.data || !verifyRes.data.status) {
-      throw new Error('That password did not work. Try your Orbit Host login again.');
-    }
-
-    hostAdminCredentials = { username: cleanUser, password: cleanPass };
-    return { ok: true };
-  });
-
-  ipcMain.handle('host:enable-firewall', async () => {
-    const paths = ensureWindowsHostPrepared();
-    await runElevatedPowerShellScript(path.join(paths.scriptsDir, 'enable-firewall.ps1'));
-    cachedFirewallAllowed = await runPowerShellCheck(path.join(paths.scriptsDir, 'check-firewall.ps1'));
-    return { allowed: cachedFirewallAllowed };
-  });
-
-  ipcMain.handle('host:check-firewall', async () => {
-    const paths = ensureWindowsHostPrepared();
-    cachedFirewallAllowed = await runPowerShellCheck(path.join(paths.scriptsDir, 'check-firewall.ps1'));
-    return { allowed: cachedFirewallAllowed };
-  });
-
-  ipcMain.handle('host:enable-admin', async () => {
-    const paths = ensureWindowsHostPrepared();
-    await runElevatedPowerShellScript(path.join(paths.scriptsDir, 'start-host-admin.ps1'));
-    await new Promise((r) => setTimeout(r, 1200));
-    return { ok: true };
   });
 
   ipcMain.handle('host:enable-system-access', async () => {
@@ -896,11 +746,11 @@ function registerIpcHandlers() {
       } catch {}
     }
 
-    cachedFirewallAllowed = await runPowerShellCheck(path.join(paths.scriptsDir, 'check-firewall.ps1'));
+    const firewallAllowed = await runPowerShellCheck(path.join(paths.scriptsDir, 'check-firewall.ps1'));
     if (verifiedPrivilege !== 'SYSTEM' && verifiedPrivilege !== 'Administrator') {
       throw new Error('Administrator service did not start in SYSTEM mode. Try clicking Enable again.');
     }
-    return { ok: true, privilege: verifiedPrivilege, firewallAllowed: cachedFirewallAllowed };
+    return { ok: true, privilege: verifiedPrivilege, firewallAllowed };
   });
 
   ipcMain.handle('host:pair-mac', async (_event, { pairingId, pin, name }) => {
@@ -1049,7 +899,7 @@ function registerIpcHandlers() {
     return { ok: true };
   });
 
-  connectControlSession = async ({ address, quality, monitor, stream = true }) => {
+  connectControlSession = async (address) => {
     await closeControlSession();
 
     const cfg = loadClientConfig();
@@ -1091,9 +941,8 @@ function registerIpcHandlers() {
             clientId: cfg.clientId,
             clientName: os.hostname(),
             proof,
-            quality: quality || cfg.qualityMode || 'crisp',
-            monitor: monitor || 0,
-            stream
+            // Older Windows hosts would otherwise start sending desktop images.
+            stream: false
           });
           return;
         }
@@ -1108,8 +957,6 @@ function registerIpcHandlers() {
         }
 
         if (json.type === 'auth_ok') {
-          // Keep the physical PC usable until the Windows curtain lifecycle is repaired.
-          writeProtocolFrame(sock, { type: 'privacy_curtain', enabled: false });
           if (pc) {
             const latest = loadClientConfig();
             const entry = latest.computers.find(c => c.address === pc.address && c.tokenHashHex === pc.tokenHashHex);
@@ -1121,19 +968,10 @@ function registerIpcHandlers() {
           if (!authResolved) {
             authResolved = true;
             resolve({
-              videoExternal: process.platform === 'darwin' && Boolean(pc?.video),
-              hostname: json.hostname || host,
-              privilege: json.privilege || 'Standard',
-              desktop: json.desktop || 'Default',
-              secureDesktop: Boolean(json.secureDesktop),
-              monitors: json.monitors || [],
-              videoAvailable: Boolean(pc && pc.video),
-              privacyCurtain: Boolean(json.privacyCurtain)
+              videoAvailable: process.platform === 'darwin' && Boolean(pc?.video?.host),
+              hostname: json.hostname || host
             });
           }
-          // Request initial file drives and process list
-          writeProtocolFrame(sock, { type: 'fs_list', path: 'drives' });
-          writeProtocolFrame(sock, { type: 'proc_list' });
           // Let this paired PC accept this computer's SSH key. Orbit's administrator service adds it.
           const sshKey = readSshPublicKey();
           if (sshKey) writeProtocolFrame(sock, { type: 'ssh_key', key: sshKey });
@@ -1141,12 +979,6 @@ function registerIpcHandlers() {
         }
 
         if (!mainWindow || mainWindow.isDestroyed()) return;
-
-        if (json.type === 'frame') {
-          if (videoSession) return;
-          mainWindow.webContents.send('client:frame', json, binBuffer);
-          return;
-        }
 
         if (json.type === 'clipboard_data') {
           if (json.text) clipboard.writeText(json.text);
@@ -1173,7 +1005,7 @@ function registerIpcHandlers() {
         if (!authResolved) {
           authResolved = true;
           reject(err);
-        } else if (mainWindow && !mainWindow.isDestroyed()) {
+        } else if (!videoSession && sessionSocket === sock && mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('client:disconnected', { reason: err.message });
         }
       });
@@ -1189,19 +1021,17 @@ function registerIpcHandlers() {
     });
   };
 
-  ipcMain.handle('client:connect', (_event, options) => queueVideoOperation(async () => {
+  ipcMain.handle('client:connect', (_event, { address }) => queueVideoOperation(async () => {
     await closeRemoteSession();
-    const pc = loadClientConfig().computers.find(pc => pc.address === options.address);
-    // A paired GPU PC can launch without authenticating the legacy capture engine.
+    const pc = loadClientConfig().computers.find(pc => pc.address === address);
+    if (!pc) throw new Error('This PC is no longer saved.');
     if (hasCachedMacVideo(pc)) {
-      sessionAddress = options.address;
-      return { hostname:pc.name, monitors:pc.monitors, videoAvailable:true, videoExternal:true };
+      sessionAddress = address;
+      return { hostname: pc.name, videoAvailable: true };
     }
-    // A GPU Mac without cached monitors only needs the authenticated display list.
-    const result = await connectControlSession({
-      ...options, stream: !(process.platform === 'darwin' && pc?.video)
-    });
-    if (result.videoExternal) await closeControlSession();
+    // The control connection also populates the display cache for Two Mac Spaces.
+    const result = await connectControlSession(address);
+    if (result.videoAvailable) await closeControlSession();
     return result;
   }));
 
@@ -1214,66 +1044,63 @@ function registerIpcHandlers() {
   ipcMain.handle('video:start', (_event, options = {}) => queueVideoOperation(async () => {
     if (!sessionAddress) throw new Error('Connect to the PC first.');
     // Repeated clicks on Open must never stop a player that is already streaming.
-    if (videoSession?.external && (videoSession.child || (videoSession instanceof SpaceSession && !videoSession.closed))) {
+    if (process.platform !== 'darwin') throw new Error('Open Moonlight separately for video on this computer.');
+    if (videoSession?.child || (videoSession instanceof SpaceSession && !videoSession.closed)) {
       return videoSession.launchInfo;
     }
     if (videoSession) { const old = videoSession; videoSession = null; await old.stop(); }
     const cfg = loadClientConfig();
     const pc = cfg.computers.find(pc => pc.address === sessionAddress);
-    if (!pc?.video) throw new Error('GPU streaming is not paired for this PC.');
+    if (!pc) throw new Error('This PC is no longer saved.');
+    // An explicit single-window launch can use Moonlight's own pairing. It
+    // never creates an Orbit video identity or copies credentials between apps.
+    const video = pc.video?.host ? pc.video : null;
+    if (!video && !(options.singleWindow && pc.paired)) {
+      throw new Error('Pair this PC in Moonlight before opening its desktop.');
+    }
     if (typeof options.quality === 'string' && Object.hasOwn(QUALITY_KBPS, options.quality) && options.quality !== cfg.qualityMode) {
       cfg.qualityMode = options.quality;
       saveClientConfig(cfg);
     }
     const bitrate = QUALITY_KBPS[cfg.qualityMode];
-    if (process.platform === 'darwin') {
-      await closeControlSession();
-      const profile = macProfile(pc.video, cfg.macStream, cfg.qualityMode, bitrate);
-      let current;
-      if (profile.windowMode === 'spaces' && !options.singleWindow) {
-        const identityPath = path.join(app.getPath('userData'), 'video-identity.json');
-        if (!fs.existsSync(identityPath) || !profile.serverCertificate || !profile.appId) {
-          throw new Error('Two Mac Spaces needs Orbit’s saved GPU pairing on this Mac. Open Moonlight instead to use your existing Moonlight pairing.');
-        }
-        const helper = path.join(app.isPackaged ? process.resourcesPath : path.join(getRepoOrResourceRoot(), 'dist'), 'video-engine', 'orbit-video-bridge');
-        const transport = new VideoSession({ helper, identityPath, profile });
-        current = new SpaceSession({ BrowserWindow, transport, monitors: pc.monitors });
-        current.once('stopped', () => {
-          setStreamShortcuts(false);
-          if (videoSession === current && mainWindow && !mainWindow.isDestroyed()) releaseStream();
-        });
-      } else {
-        current = new NativeVideoSession({
-          executable:'/Applications/Moonlight.app/Contents/MacOS/Moonlight', profile
-        });
+    const profile = macProfile(video || { host: parseHostPort(pc.address).host }, cfg.macStream, cfg.qualityMode, bitrate);
+    let current;
+    if (profile.windowMode === 'spaces' && !options.singleWindow) {
+      const identityPath = path.join(app.getPath('userData'), 'video-identity.json');
+      if (!fs.existsSync(identityPath) || !profile.serverCertificate || !profile.appId) {
+        throw new Error('Two Mac Spaces needs Orbit’s saved GPU pairing on this Mac. Open Moonlight instead to use your existing Moonlight pairing.');
       }
-      videoSession = current;
-      current.on('status', status => {
-        if (videoSession === current && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('video:status', status);
+      const helper = path.join(app.isPackaged ? process.resourcesPath : path.join(getRepoOrResourceRoot(), 'dist'), 'video-engine', 'orbit-video-bridge');
+      const transport = new VideoSession({ helper, identityPath, profile });
+      current = new SpaceSession({ BrowserWindow, transport, monitors: pc.monitors });
+      current.once('stopped', () => {
+        setStreamShortcuts(false);
+        if (videoSession === current && mainWindow && !mainWindow.isDestroyed()) releaseStream();
       });
-      try {
-        const info = await current.start();
-        if (!current.closed && current instanceof SpaceSession) current.installMenu(Menu, releaseStream, closeStream);
-        if (!current.closed) setStreamShortcuts(true);
-        current.child?.once('close', () => setStreamShortcuts(false));
-        return info;
-      }
-      catch (error) { await current.stop(); if(videoSession === current) videoSession = null; throw error; }
+    } else {
+      current = new NativeVideoSession({
+        executable:'/Applications/Moonlight.app/Contents/MacOS/Moonlight', profile
+      });
     }
-    const helper = app.isPackaged ? path.join(process.resourcesPath, 'video-engine', 'orbit-video-bridge') : path.join(getRepoOrResourceRoot(), 'work/video-bridge-build/orbit-video-bridge');
-    const current = videoSession = new VideoSession({helper, identityPath:path.join(app.getPath('userData'),'video-identity.json'),profile:{...pc.video,bitrate,width:Math.max(640,Math.min(3840,Math.round((Number(options.width)||1920)/2)*2)),height:Math.max(480,Math.min(2160,Math.round((Number(options.height)||1080)/2)*2)),codec:options.codec==='hevc'?'hevc':'h264'}});
-    const send = (name, ...args) => { if(videoSession===current && mainWindow && !mainWindow.isDestroyed())mainWindow.webContents.send(name,...args); };
-    current.on('packet',(meta, data)=>send('video:packet',meta,data));
-    current.on('status',status=>{send('video:status',status);if(status.type==='connected' && Number.isInteger(options.monitor))current.selectMonitor(options.monitor);});
-    current.on('failure',error=>send('video:status',{type:'error',message:error}));
-    try { const info = await current.start();await closeControlSession();return info; } catch(error) { current.stop(); if(videoSession===current)videoSession=null; throw error; }
+    videoSession = current;
+    current.on('status', status => {
+      if (videoSession === current && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('video:status', status);
+    });
+    try {
+      const info = await current.start();
+      if (!current.closed && current instanceof SpaceSession) current.installMenu(Menu, releaseStream, closeStream);
+      if (!current.closed) setStreamShortcuts(true);
+      current.child?.once('close', () => setStreamShortcuts(false));
+      return info;
+    }
+    catch (error) { await current.stop(); if(videoSession === current) videoSession = null; throw error; }
   }));
   ipcMain.handle('client:tab', async (_event, tab) => {
-    if(!videoSession || !sessionAddress)return;
-    if(tab==='desktop'){if(controlConnecting)await controlConnecting;await closeControlSession();return;}
-    if(!sessionSocket || sessionSocket.destroyed){
-      if(!controlConnecting)controlConnecting=connectControlSession({address:sessionAddress,quality:'low',monitor:0,stream:false}).finally(()=>{controlConnecting=null;});
-      await controlConnecting;
+    if (!sessionAddress) return;
+    if (tab !== 'desktop') return ensureControlSession();
+    if (videoSession) {
+      if (controlConnecting) await controlConnecting;
+      await closeControlSession();
     }
   });
   ipcMain.on('space:command', (event, action, epoch, data) => {
@@ -1283,27 +1110,28 @@ function registerIpcHandlers() {
     if (videoSession instanceof SpaceSession && !videoSession.closed) {
       return { running: true, focused: videoSession.focus(index) };
     }
-    if (!videoSession?.external || !videoSession.child) return { running:false };
+    if (!videoSession?.child) return { running:false };
     const pid = videoSession.child.pid;
     const helper = path.join(app.isPackaged ? process.resourcesPath : path.join(getRepoOrResourceRoot(),'dist'), 'video-engine', 'orbit-focus-player');
     // A failed focus must not restart a working stream; the check above already catches a closed player.
     return new Promise(resolve => execFile(helper, [String(pid)], { timeout: 2500 }, error =>
       resolve({ running: true, focused: !error })));
   });
-  ipcMain.handle('video:monitor', (_event, index) => { if(!videoSession || videoSession.external)throw new Error('Switch monitors in the stream window using Ctrl+Option+Shift+F1 or F2.');videoSession.selectMonitor(index);return {ok:true}; });
-  ipcMain.on('video:ack', (_event, id) => videoSession?.ack?.(id));
-  ipcMain.on('video:keyframe', () => videoSession?.command?.('I'));
-  ipcMain.on('video:metrics', (_event, metrics) => { console.log('ORBIT_VIDEO', JSON.stringify(metrics)); });
-
+  // Only the focused Space or the Moonlight app handles desktop input.
+  const controlCommands = new Set([
+    'sas', 'exec_cmd', 'fs_list', 'fs_download', 'fs_delete', 'proc_list',
+    'proc_kill', 'sys_power', 'clipboard_get'
+  ]);
   ipcMain.on('client:send', async (_event, payload) => {
-    if (videoSession && ['mouse','key'].includes(payload.type)) { videoSession.input(payload); return; }
-
-    if(videoSession && (!sessionSocket || sessionSocket.destroyed) && payload.type==='sas') {
-      try { await ensureControlSession(); }
-      catch(error) {mainWindow?.webContents.send('client:event',{type:'error',error:error.message});return;}
-    }
-    if (sessionSocket && !sessionSocket.destroyed) {
-      writeProtocolFrame(sessionSocket, payload);
+    if (!controlCommands.has(payload?.type) || !sessionAddress) return;
+    const address = sessionAddress;
+    try {
+      await ensureControlSession();
+      if (address === sessionAddress) writeProtocolFrame(sessionSocket, payload);
+    } catch (error) {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('client:event', { type: 'error', error: error.message });
+      }
     }
   });
 
@@ -1330,10 +1158,6 @@ function registerIpcHandlers() {
     const destPath = `${remoteDir}${sep}${path.basename(localFile)}`;
     writeProtocolFrame(sessionSocket, { type: 'fs_upload', path: destPath }, bytes);
     return { ok: true, name: path.basename(localFile) };
-  });
-
-  ipcMain.handle('app:open-external', (_event, { url }) => {
-    shell.openExternal(url);
   });
 
   ipcMain.handle('app:copy-text', (_event, { text }) => {
@@ -1500,7 +1324,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
-  if (!videoSession?.external) void closeRemoteSession();
+  if (!videoSession) void closeRemoteSession();
   if (powerBlockerId !== null && powerSaveBlocker.isStarted(powerBlockerId)) {
     powerSaveBlocker.stop(powerBlockerId);
   }

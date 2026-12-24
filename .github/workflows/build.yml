@@ -20,7 +20,7 @@ jobs:
         with:
           node-version: '22'
           cache: 'npm'
-      - name: Test native SIMD & UAC takeover engine
+      - name: Test Windows host and control protocol
         run: dotnet run --project tests/Orbit.Tests -c Release
       - name: Build native Windows engine
         run: dotnet publish host/Orbit.Host -c Release -r win-x64 --self-contained true -o dist/Orbit-Host
@@ -50,8 +50,6 @@ jobs:
         with:
           node-version: '22'
           cache: 'npm'
-      - name: Prepare engine placeholder for macOS bundle
-        run: mkdir -p dist/Orbit-Host
       - name: Install Electron dependencies
         run: npm install
       - name: Stamp the build number into the app

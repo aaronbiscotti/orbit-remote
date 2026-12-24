@@ -11,7 +11,7 @@ $engineRoot = Join-Path $repoRoot 'runtime\sunshine\Sunshine'
 $userConfigDir = Join-Path $engineRoot 'config'
 if (!(Test-Path -LiteralPath (Join-Path $engineRoot 'Orbit.Host.exe')) -or !(Test-Path -LiteralPath (Join-Path $userConfigDir 'sunshine.conf'))) { throw 'Extract and set up the complete Windows host first.' }
 
-# Enable SoftwareSASGeneration so remote Ctrl+Alt+Del and UAC prompts work
+# Enable SoftwareSASGeneration for remote Ctrl+Alt+Del
 try {
     Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name 'SoftwareSASGeneration' -Value 3 -Type DWord -Force -ErrorAction SilentlyContinue
 } catch {}
@@ -71,5 +71,5 @@ if ($agentRunning.Count -eq 0) {
     } finally { $orbitStarted.Dispose() }
 }
 
-[IO.File]::WriteAllText((Join-Path $userConfigDir 'administrator-control.enabled'), 'Administrator and SYSTEM UAC takeover requested by this PC owner.')
-Write-Output 'Administrator and UAC Secure Desktop takeover started. Reconnect from your Mac.'
+[IO.File]::WriteAllText((Join-Path $userConfigDir 'administrator-control.enabled'), 'Administrator service requested by this PC owner.')
+Write-Output 'Orbit administrator service started. Reconnect from your Mac.'
