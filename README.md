@@ -10,7 +10,9 @@ Orbit opens two native full-screen windows. Your usual Mac desktop stays availab
 | --- | --- |
 | Option + 1 or Option + 2 | Focus a monitor directly, without Karabiner |
 | Move to the top edge and open **Monitors** | Choose a display, return to Orbit, toggle full screen or close both monitors |
-| Control + Option + Shift + S | Show frame rate, network round trip and decoder time in this Space |
+| Control + Option + Shift + M | Toggle game mouse for first-person cameras, shift lock or dragging past the screen edge |
+| Esc while captured | Release the mouse. Press Esc again to send it to the PC |
+| Control + Option + Shift + S | Show frame rate, network round trip, jitter, host processing time when available and decode time |
 | Control + Option + Shift + Z | Return to the manager with the connection open |
 | Control + Option + Shift + Q or close either monitor | Close both monitors and stop streaming |
 
@@ -19,6 +21,14 @@ Z and Q are the default bindings. You can change them in Settings. macOS keeps C
 One encrypted stream follows the focused monitor. The inactive Space retains its last frame after its first visit. Orbit pauses input during each switch and waits for a fresh decoded keyframe. Sunshine changes the output via its monitor hotkeys and provides no display identifier with each frame. Check the picture before clicking, especially if the PC’s display layout has changed.
 
 This mode uses the Mac’s existing **Orbit GPU pairing** and two cached PC displays. A Moonlight-only pairing does not provide Orbit with the required certificate. **Open Moonlight instead** starts the standard player if these prerequisites are missing, without changing the saved preference.
+
+### Playtesting on Wi-Fi
+
+Start with **Balanced** (12 Mbps) and **1080p · 60**. Reopen the stream after changing its settings. In a live Space, press **Control + Option + Shift + M** to send relative mouse movement. Returning to the desktop or switching monitors releases capture. Enable it again when the monitor is live.
+
+Use **Control + Option + Shift + S** while turning the camera in the same scene. If network round trip or jitter spikes, try **Low Data** (6 Mbps) at the same resolution first. If the connection is stable and the Mac display and game support it, compare **1080p · 120**. The overlay shows individual timings. Total input delay also depends on the game, input devices and display.
+
+The stream panel shows which saved address answered. If using Tailscale, run `tailscale ping PC_NAME` with the PC’s Tailscale name to check whether it reaches a direct connection after the first few probes. If Orbit control is offline but the Mac has a paired GPU host and cached displays, **Try video** can still reach Sunshine. Files and Terminal require the control service.
 
 ## Using Moonlight from a Mac
 
@@ -31,6 +41,7 @@ Changes to video settings apply the next time Moonlight opens. **Open stream win
 | Hold Control + Option + Shift and press | Action |
 | --- | --- |
 | X or D | Toggle window mode or minimize |
+| M | Toggle desktop pointing and game mouse capture |
 | F1 or F2 | Switch PC displays. Add Fn for media keys. |
 | Z or Q | Return to Orbit or close the stream using the default bindings |
 

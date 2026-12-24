@@ -603,6 +603,11 @@ function saveProbeResults(results, adding = false) {
   return current.computers;
 }
 
+function hasCachedMacVideo(pc) {
+  return process.platform === 'darwin' && Boolean(pc?.video?.host) &&
+    Array.isArray(pc.monitors) && pc.monitors.length > 0;
+}
+
 function probeSingleComputer(entry, cfg) {
   return new Promise((resolve) => {
     const { host, port } = parseHostPort(entry.address);
@@ -931,7 +936,10 @@ function registerIpcHandlers() {
   ipcMain.handle('client:list-pcs', async () => {
     const cfg = loadClientConfig();
     const updated = await Promise.all(cfg.computers.map((pc) => probeSingleComputer(pc, cfg)));
-    return saveProbeResults(updated);
+    // Discovery checks Orbit control only. Sunshine can still be reachable via its own fallback.
+    return saveProbeResults(updated).map(pc => ({
+      ...pc, canTryVideo: !pc.online && Boolean(pc.paired) && hasCachedMacVideo(pc)
+    }));
   });
 
   ipcMain.handle('client:add-pc', async (_event, { address }) => {
@@ -1185,11 +1193,14 @@ function registerIpcHandlers() {
     await closeRemoteSession();
     const pc = loadClientConfig().computers.find(pc => pc.address === options.address);
     // A paired GPU PC can launch without authenticating the legacy capture engine.
-    if (process.platform === 'darwin' && pc?.video && pc.monitors?.length) {
+    if (hasCachedMacVideo(pc)) {
       sessionAddress = options.address;
       return { hostname:pc.name, monitors:pc.monitors, videoAvailable:true, videoExternal:true };
     }
-    const result = await connectControlSession(options);
+    // A GPU Mac without cached monitors only needs the authenticated display list.
+    const result = await connectControlSession({
+      ...options, stream: !(process.platform === 'darwin' && pc?.video)
+    });
     if (result.videoExternal) await closeControlSession();
     return result;
   }));

@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const vm = require('node:vm');
 const { VideoSession } = require('../electron/video-session');
 const { SpaceSession, spaceTargets, enterSpace } = require('../electron/space-session');
 
@@ -170,4 +172,84 @@ test('timeout with no decodable output closes both windows without sending click
   assert.ok(first.destroyed && second.destroyed);
   assert.ok(!commands.includes('B 1 1'));
   assert.match(messages[0], /No new video/);
+});
+
+// Feed renderer events through the real session filter and transport commands.
+function liveRenderer(t) {
+  const { first, frame, settle, commands, clock } = setup(t);
+  const target = () => Object.assign(new EventEmitter(), { addEventListener: EventEmitter.prototype.on });
+  const canvas = Object.assign(target(), { width: 800, height: 600, setPointerCapture() {} });
+  const window = target(), document = target(), handlers = {};
+  const elements = { message: {}, number: {}, stats: { hidden: true } };
+  document.querySelector = () => canvas;
+  document.getElementById = id => elements[id];
+  document.body = { classList: { add() {}, remove() {} } };
+  document.hasFocus = () => first.isFocused();
+  function lock(element) {
+    document.pointerLockElement = element;
+    document.emit('pointerlockchange');
+  }
+  canvas.requestPointerLock = () => lock(canvas);
+  document.exitPointerLock = () => lock(null);
+  const orbit = { input: event => first.handle('input', event) };
+  for (const name of ['Init', 'State', 'Live', 'Codec']) orbit['on' + name] = fn => { handlers[name] = fn; };
+  const context = vm.createContext({
+    orbit, window, document, innerWidth: 800, innerHeight: 600,
+    location: { search: '?monitor=1' }, URLSearchParams, setTimeout, clearTimeout,
+    performance: { now: () => 100 }, VideoDecoder: { isConfigSupported: async () => ({ supported: true }) },
+    OrbitVideo: class { setVisible() {} }
+  });
+  for (const script of ['windows-input', 'space']) {
+    vm.runInContext(fs.readFileSync(require.resolve('../electron/' + script), 'utf8'), context);
+  }
+  handlers.Init({});
+  handlers.State(true);
+  settle();
+  frame(1);
+  first.handle('drawn');
+  handlers.Live();
+  commands.length = 0;
+  const toggle = () => window.emit('keydown', {
+    type: 'keydown', code: 'KeyM', ctrlKey: true, altKey: true, shiftKey: true, preventDefault() {}
+  });
+  return { canvas, window, document, commands, clock, toggle, handlers, elements };
+}
+
+test('game mouse sends deltas and independent buttons without an absolute jump or a stale desktop move', t => {
+  const { canvas, window, commands, clock, toggle } = liveRenderer(t);
+  const center = { clientX: 400, clientY: 300 };
+  canvas.emit('pointermove', center);
+  canvas.emit('pointermove', { clientX: 200, clientY: 300 }); // trailing update
+  toggle();
+  clock.tick(10);
+  canvas.emit('pointermove', center);
+  canvas.emit('mousemove', { movementX: -12, movementY: 7 });
+  const click = (type, button) => canvas.emit(type, { type, button, preventDefault() {} });
+  click('mousedown', 2);
+  click('mousedown', 0);
+  click('mouseup', 0);
+  window.emit('keydown', { type: 'keydown', code: 'Escape', preventDefault() {} });
+  canvas.emit('mousemove', { movementX: 1, movementY: 1 });
+  canvas.emit('pointerdown', { ...center, button: 0, preventDefault() {} });
+  assert.deepEqual(commands, [
+    'M 16383 16383 32767 32767', 'R -12 7', 'B 1 3', 'B 1 1', 'B 0 1', 'B 0 3',
+    'M 16383 16383 32767 32767', 'B 1 1'
+  ]);
+});
+
+test('capture is opt-in, releases on blur and cannot survive a monitor switch', t => {
+  const { window, canvas, document, toggle, commands, handlers, elements } = liveRenderer(t);
+  document.emit('pointerlockerror');
+  assert.match(elements.message.textContent, /capture failed/);
+  toggle();
+  assert.equal(document.pointerLockElement, canvas);
+  window.emit('blur');
+  assert.equal(document.pointerLockElement, null);
+  toggle();
+  handlers.State(false);
+  assert.equal(document.pointerLockElement, null);
+  toggle();
+  canvas.emit('mousemove', { movementX: 2, movementY: 0 });
+  assert.equal(document.pointerLockElement, null);
+  assert.deepEqual(commands, []);
 });

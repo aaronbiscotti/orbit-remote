@@ -9,6 +9,6 @@ canvas { display: block; width: 100vw; height: 100vh; object-fit: contain; }
 }
 #number { font-weight: 600; }
 #message { margin-left: 10px; color: #c7c9ce; }
-#stats { top: 28px; bottom: auto; font-variant-numeric: tabular-nums; }
+#stats { top: 28px; bottom: auto; font-variant-numeric: tabular-nums; width: max-content; max-width: 85vw; white-space: normal; text-align: center; }
 .live canvas { cursor: none; }
-.live #state { display: none; }
+.live:not(.mouse-notice) #state { display: none; }

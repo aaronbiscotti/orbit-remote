@@ -11,13 +11,13 @@ const local = createRequire(path.join(source, 'main.js'));
 const read = name => fs.readFileSync(path.join(source, name), 'utf8');
 
 // Exercise the actual preload, IPC handlers and player with in-memory storage and no real sockets.
-function client(config = {}, confirmation = 1) {
+function client(config = {}, confirmation = 1, platform = 'darwin') {
   const handlers = new Map(), calls = [], probes = [];
   let store = JSON.stringify(config), api;
   const files = new Map();
   const electron = {
     dialog: { showMessageBox: async () => ({ response: confirmation }) },
-    app: { requestSingleInstanceLock: () => true, on() {}, whenReady: () => ({ then() {} }), getPath: () => 'test' },
+    app: { requestSingleInstanceLock: () => true, setAppUserModelId() {}, on() {}, whenReady: () => ({ then() {} }), getPath: () => 'test' },
     globalShortcut: { register: () => true, unregister() {} },
     ipcMain: { handle: (name, fn) => handlers.set(name, fn), on() {} },
     ipcRenderer: { invoke: async (name, data) => handlers.get(name)({}, data) },
@@ -56,7 +56,7 @@ function client(config = {}, confirmation = 1) {
     const module = { exports: {} };
     vm.runInNewContext(read(name) + suffix, {
       module, require: id => mocks[id] || local(id), __dirname: source,
-      process: { platform: 'darwin', argv: [] }, Buffer, console, setTimeout: () => {}, clearTimeout
+      process: { platform, argv: [] }, Buffer, console, setTimeout: () => {}, clearTimeout
     }, { filename: name });
     return module.exports;
   }
@@ -67,6 +67,51 @@ function client(config = {}, confirmation = 1) {
 }
 
 const pc = { address: 'example.test', monitors: [{ Index: 0 }], video: { host: 'example.test', fps: 120 } };
+
+test('offline control permits a video attempt only for paired GPU Macs with cached displays', async () => {
+  const paired = { ...pc, paired: true, online: true };
+  for (const [platform, entry, allowed] of [
+    ['darwin', paired, true],
+    ['darwin', { ...paired, video: null }, false],
+    ['darwin', { ...paired, paired: false }, false],
+    ['darwin', { ...paired, monitors: [] }, false],
+    ['win32', paired, false]
+  ]) {
+    const { api, probes, saved } = client({ computers: [entry] }, 1, platform);
+    const listing = api.listPcs();
+    probes[0].emit('timeout');
+    const [result] = await listing;
+    assert.equal(result.online, false);
+    assert.equal(result.canTryVideo, allowed);
+    assert.equal(saved().computers[0].canTryVideo, undefined);
+    if (allowed) {
+      const session = await api.connectToPc(result.address, 'balanced', 0);
+      assert.equal(session.videoExternal, true);
+      assert.equal(probes.length, 1, 'no second control connection');
+    }
+  }
+});
+
+test('uncached GPU displays are fetched without starting tile capture, while legacy PCs still stream', async () => {
+  const { writeProtocolFrame } = local('./protocol');
+  for (const video of [pc.video, null]) {
+    const entry = { ...pc, paired: true, video, monitors: [] };
+    const { api, probes, saved } = client({ computers: [entry] });
+    const pending = api.connectToPc(pc.address, 'balanced', 0);
+    await new Promise(setImmediate);
+    const socket = probes[0], sent = [];
+    socket.getPeerCertificate = () => ({ fingerprint256: 'AA:BB' });
+    socket.write = frame => sent.push(JSON.parse(frame.subarray(8).toString()));
+    socket.end = () => socket.emit('close');
+    const receive = msg => writeProtocolFrame({ write: chunk => socket.emit('data', chunk) }, msg);
+    receive({ type: 'hello', nonce: 'test' });
+    assert.equal(sent[0].type, 'auth');
+    assert.equal(sent[0].stream, !video);
+    receive({ type: 'auth_ok', monitors: pc.monitors });
+    assert.equal((await pending).videoExternal, Boolean(video));
+    assert.deepEqual(saved().computers[0].monitors, pc.monitors);
+  }
+});
 
 test('Mac launch settings survive reopening, and lower quality cannot inherit the Crisp bitrate', async () => {
   const session = client({ qualityMode: 'smooth', computers: [pc] });

@@ -18,7 +18,7 @@ const frames = {
 
 async function until(check, message) {
   for (let tries = 0; tries < 180; tries++) {
-    if (check()) return;
+    if (await check()) return;
     await delay(50);
   }
   throw new Error(message);
@@ -70,6 +70,23 @@ async function run() {
     assert.ok(red[0] > 200 && red[2] < 50, String(red));
     const inputs = [];
     transport.input = event => inputs.push(event);
+    // Exercise real Chromium pointer lock and the sandboxed input path without a PC.
+    const captured = await first.webContents.executeJavaScript(`
+      new Promise(resolve => {
+        document.addEventListener('pointerlockerror', () => resolve(false), { once: true });
+        document.addEventListener('pointerlockchange', () => {
+          const canvas = document.querySelector('canvas');
+          canvas.dispatchEvent(new MouseEvent('mousemove', { movementX: -9, movementY: 4 }));
+          resolve(document.pointerLockElement === canvas);
+        }, { once: true });
+        window.dispatchEvent(new KeyboardEvent('keydown', {
+          code: 'KeyM', ctrlKey: true, altKey: true, shiftKey: true
+        }));
+      })`, true);
+    assert.equal(captured, true, 'Game mouse failed to capture the pointer');
+    await until(() => inputs.some(p => p.action === 'relative' && p.dx === -9 && p.dy === 4), 'Relative mouse event missing');
+    await first.webContents.executeJavaScript('window.dispatchEvent(new KeyboardEvent("keydown", {code:"Escape"}))');
+    await until(() => first.webContents.executeJavaScript('!document.pointerLockElement'), 'Game mouse failed to release');
     await first.webContents.executeJavaScript(
       'window.dispatchEvent(new KeyboardEvent("keydown", {code:"KeyA"}))');
     await until(() => inputs.some(p => p.vk === 65 && p.action === 'down'), 'Focused keyboard event missing');

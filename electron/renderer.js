@@ -384,7 +384,8 @@
 
       const subEl = document.createElement('div');
       subEl.className = 'item-sub';
-      const status = pc.online ? (pc.paired ? 'Paired' : 'Ready to pair') : 'Offline';
+      const status = pc.online ? (pc.paired ? 'Paired' : 'Ready to pair')
+        : (pc.canTryVideo ? 'Control offline' : 'Offline');
       // Show the address under the name only when the name isn't already the address.
       subEl.textContent = shownName === pc.address ? status : `${pc.address} · ${status}`;
 
@@ -399,8 +400,8 @@
 
       const mainBtn = document.createElement('button');
       mainBtn.className = pc.paired ? 'sh-btn sh-btn-primary sh-btn-sm' : 'sh-btn sh-btn-secondary sh-btn-sm';
-      mainBtn.textContent = pc.paired ? 'Connect' : 'Pair';
-      mainBtn.disabled = !pc.online;
+      mainBtn.textContent = pc.canTryVideo ? 'Try video' : (pc.paired ? 'Connect' : 'Pair');
+      mainBtn.disabled = !pc.online && !pc.canTryVideo;
       mainBtn.addEventListener('click', () => {
         if (pc.paired) {
           startTakeoverSession(pc.address, pc.name || pc.address);

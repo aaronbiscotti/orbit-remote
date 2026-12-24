@@ -27,7 +27,10 @@ function request(host, port, identity, serverCertificate, endpoint, params={}, o
  });
 }
 class VideoSession extends EventEmitter {
- constructor({helper,identityPath,profile,probe=reachable,send=request,check=checkVideoRoute}) {super();this.check=check;this.helper=helper;this.identityPath=identityPath;this.profile=profile;this.probe=probe;this.send=send;this.pending=new Set();this.closed=false;this.buffer=Buffer.alloc(0);this.waitingKey=false;}
+ constructor({helper,identityPath,profile,probe=reachable,send=request,check=checkVideoRoute}) {
+  super();this.check=check;this.helper=helper;this.identityPath=identityPath;this.profile=profile;this.probe=probe;this.send=send;this.pending=new Set();this.closed=false;this.waitingKey=false;
+  this.header=Buffer.alloc(32);this.headerBytes=0;this.partial=null;
+ }
  async prepare(){
   if(!fs.existsSync(this.helper))throw new Error('Orbit video engine is missing. Reinstall Orbit.');
   const identity=JSON.parse(fs.readFileSync(this.identityPath,'utf8'));
@@ -68,11 +71,31 @@ class VideoSession extends EventEmitter {
   return {width,height,fps,bitrate,host,alternate,codec:p.codec==='hevc'?'HEVC':'H.264'};
  }
  consume(chunk){
-  this.buffer=Buffer.concat([this.buffer,chunk]);
-  while(this.buffer.length>=32){
-   const length=this.buffer.readUInt32LE(4);if(length>16*1024*1024){this.emit('failure','Invalid video frame size');this.stop();return;}
-   if(this.buffer.length<32+length)return;
-   const b=this.buffer;this.buffer=b.subarray(32+length);
+  const b=this.header;
+  let offset=0;
+  while(offset<chunk.length&&!this.closed){
+   if(this.headerBytes<b.length){
+    const count=chunk.copy(b,this.headerBytes,offset);
+    this.headerBytes+=count;offset+=count;
+    if(this.headerBytes<b.length)return;
+   }
+   const length=b.readUInt32LE(4);
+   if(length>16*1024*1024){this.emit('failure','Invalid video frame size');this.stop();return;}
+   if(length&&offset===chunk.length)return;
+
+   // Forward contiguous payloads directly. For split frames, copy each byte
+   // into its final position once, even when the pipe returns tiny chunks.
+   let data;
+   if(!this.partial&&offset+length<=chunk.length){
+    data=chunk.subarray(offset,offset+length);offset+=length;
+   }else{
+    const part=this.partial??={data:Buffer.allocUnsafeSlow(length),used:0};
+    const count=chunk.copy(part.data,part.used,offset);
+    part.used+=count;offset+=count;
+    if(part.used<length)return;
+    data=part.data;this.partial=null;
+   }
+   this.headerBytes=0;
    const kind=b.readUInt32LE(0),id=b.readUInt32LE(8),key=Boolean(b.readUInt32LE(12));
    const meta={kind,id,key,timestamp:Number(b.readBigUInt64LE(16)),hostLatency:b.readUInt32LE(24)/10};
    if(kind===1){
@@ -80,7 +103,7 @@ class VideoSession extends EventEmitter {
     if(this.waitingKey&&!key){this.requestKey();continue;}
     this.waitingKey=false;this.pending.add(id);
    }
-   this.emit('packet',meta,b.subarray(32,32+length));
+   this.emit('packet',meta,data);
   }
  }
  requestKey(){if(!this.lastKeyRequest||Date.now()-this.lastKeyRequest>200){this.command('I');this.lastKeyRequest=Date.now();}}
@@ -96,14 +119,15 @@ class VideoSession extends EventEmitter {
  input(p){
   const n=(v,min,max)=>Math.round(Math.max(min,Math.min(max,Number(v)||0)));
   if(p.type==='mouse'){
-   if(p.action==='move'||p.action==='down'||p.action==='up')this.command(`M ${n(p.x*32766,0,32766)} ${n(p.y*32766,0,32766)} 32767 32767`);
+   // A captured mouse sends button changes without an absolute position.
+   if((p.action==='move'||p.action==='down'||p.action==='up') && Number.isFinite(p.x) && Number.isFinite(p.y))this.command(`M ${n(p.x*32766,0,32766)} ${n(p.y*32766,0,32766)} 32767 32767`);
    if(p.action==='down'||p.action==='up'||p.action==='release')this.command(`B ${p.action==='down'?1:0} ${{left:1,middle:2,right:3}[p.button]||1}`);
    if(p.action==='wheel')this.command(`W ${n(p.deltaY,-32768,32767)} ${n(p.deltaX,-32768,32767)}`);
    if(p.action==='relative')this.command(`R ${n(p.dx,-32768,32767)} ${n(p.dy,-32768,32767)}`);
   }else if(p.type==='key')this.command(`K ${n(p.vk,0,255)} ${p.action==='down'?1:0} ${n(p.modifiers,0,7)}`);
  }
  async stop(){
-  this.closed=true;this.prepared=null;clearInterval(this.timer);this.pending.clear();
+  this.closed=true;this.prepared=null;this.partial=null;clearInterval(this.timer);this.pending.clear();
   const child=this.child;
   if(!child)return this.exited;
   this.child=null;

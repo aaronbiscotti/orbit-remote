@@ -126,7 +126,8 @@ class SpaceSession extends EventEmitter {
     if (!this.connected) this.connectionTimer = setTimeout(() => this.finish('The PC did not start streaming. Reopen the stream to try again.'), 20000);
     this.launchInfo = {
       external: true, spaces: true,
-      requested: { resolution: `${info.width}x${info.height}`, fps: info.fps, kbps: info.bitrate, codec: info.codec, route: info.alternate ? 'Tailscale' : 'Direct' }
+      // An address choice cannot tell us whether Tailscale is using a relay.
+      requested: { resolution: `${info.width}x${info.height}`, fps: info.fps, kbps: info.bitrate, codec: info.codec, route: info.alternate ? 'Fallback address' : 'Primary address' }
     };
     return this.launchInfo;
   }
