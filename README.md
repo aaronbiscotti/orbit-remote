@@ -4,7 +4,7 @@
 
 Choose **Settings → Open stream in → Two Mac Spaces** in Orbit on your Mac. The choice applies on the next stream. It leaves an existing Moonlight session alone. Keep the current setting if you want a single Moonlight window.
 
-Orbit opens two native full-screen windows. Your usual Mac desktop stays available. Use a horizontal trackpad swipe or **Control + ← / →** to change Spaces. macOS controls the order of Spaces. Use Mission Control to rearrange them if necessary.
+Orbit opens Monitor 2 first so it can finish on Monitor 1 without switching back. Your usual Mac desktop stays available. Use a horizontal trackpad swipe or **Control + ← / →** to change Spaces. macOS controls the order of Spaces. Use Mission Control to rearrange them if necessary.
 
 | While using Orbit | Result |
 | --- | --- |

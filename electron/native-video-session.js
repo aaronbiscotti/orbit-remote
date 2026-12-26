@@ -4,6 +4,7 @@ const net = require('node:net');
 const { spawn, execFile } = require('node:child_process');
 const { EventEmitter } = require('node:events');
 const { SUNSHINE_BASE_PORT } = require('./ports');
+const { HOME_CONNECT_MS } = require('./video-route');
 
 const MOONLIGHT_PREFS = 'com.moonlight-stream.Moonlight';
 const run = (cmd, args) => new Promise((resolve, reject) =>
@@ -51,9 +52,9 @@ function streamArgs(profile) {
 }
 
 // True if something answers on host:port quickly. The PC's home-network address only answers at home.
-function reachable(host, port, ms = 300) {
+function reachable(host, port) {
   return new Promise((resolve) => {
-    const socket = net.connect({ host, port, timeout: ms });
+    const socket = net.connect({ host, port, timeout: HOME_CONNECT_MS });
     const done = (ok) => { socket.destroy(); resolve(ok); };
     socket.once('connect', () => done(true));
     socket.once('timeout', () => done(false));
@@ -124,4 +125,4 @@ class NativeVideoSession extends EventEmitter {
     clearTimeout(timer);
   }
 }
-module.exports = { QUALITY_KBPS, NativeVideoSession, streamArgs, macPreferences, macProfile, reachable };
+module.exports = { QUALITY_KBPS, NativeVideoSession, streamArgs, macPreferences, macProfile };

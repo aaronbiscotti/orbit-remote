@@ -86,8 +86,11 @@ test('Spaces prepares hidden windows during route selection, then launches 720p6
     helper: process.execPath, identityPath: require.resolve('../package.json'),
     profile: macProfile({ host: '192.0.2.1', fps: 120, appId: 1 }, { windowMode: 'spaces', streamSize: '720p60' }, 'low'),
     check: () => route.promise,
-    send: async (_, port, identity, pin, endpoint, params) => {
-      if (endpoint === 'serverinfo') return '<currentgame>0</currentgame>';
+    send: async (host, port, identity, pin, endpoint, { params, onPeer }) => {
+      if (endpoint === 'serverinfo') {
+        onPeer(host);
+        return '<currentgame>0</currentgame>';
+      }
       assert.equal(endpoint, 'launch');
       assert.equal(params.mode, '1280x720x60');
       return '<sessionUrl0>rtsp://192.0.2.1</sessionUrl0>';
@@ -110,11 +113,13 @@ test('Spaces prepares hidden windows during route selection, then launches 720p6
   transport.emit('status', { type: 'connected' });
   assert.equal(session.active, undefined, 'an early connection cannot activate a transient Space');
   const [first, second] = session.windows;
-  first.emit('enter-full-screen');
+  assert.ok(second.isFocused());
+  second.emit('enter-full-screen');
   await new Promise(setImmediate);
   assert.equal(shown, 2);
   assert.equal(session.active, undefined);
-  second.emit('enter-full-screen');
+  assert.ok(first.isFocused(), 'finish on the primary without another Space change');
+  first.emit('enter-full-screen');
   const { requested } = await launch;
   assert.equal(requested.kbps, 4000);
   assert.equal(session.active, first);
@@ -306,4 +311,18 @@ test('capture is opt-in, releases on blur and cannot survive a monitor switch', 
   canvas.emit('mousemove', { movementX: 2, movementY: 0 });
   assert.equal(document.pointerLockElement, null);
   assert.deepEqual(commands, []);
+});
+
+test('small audio packets cross IPC without carrying the adjacent video frame', t => {
+  const { first, settle, transport } = setup(t);
+  settle();
+  const chunk = Buffer.alloc(1024, 9);
+  chunk.set([7, 8, 9]);
+  transport.emit('packet', { kind: 1, key: true }, chunk.subarray(3));
+  transport.emit('packet', { kind: 2 }, chunk.subarray(0, 3));
+  const [picture, sound] = first.sent.filter(([name]) => name === 'video:packet').map(([, , data]) => data);
+  assert.equal(picture.buffer, chunk.buffer, 'the large frame still uses the original view');
+  assert.deepEqual(picture, chunk.subarray(3));
+  assert.deepEqual([...sound], [7, 8, 9]);
+  assert.equal(sound.buffer.byteLength, 3);
 });

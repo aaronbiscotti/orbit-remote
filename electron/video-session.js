@@ -5,37 +5,51 @@ const crypto = require('crypto');
 const childProcess = require('node:child_process');
 const { EventEmitter } = require('events');
 const { chooseRoute, checkVideoRoute, failureMessage } = require('./video-route');
-const { reachable } = require('./native-video-session');
 function xml(text, tag) {
  const value = text.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`))?.[1] || '';
  return value.replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"');
 }
-function request(host, port, identity, serverCertificate, endpoint, params={}, onPeer) {
+function request(host, port, identity, serverCertificate, endpoint, { params, onPeer, connectTimeout } = {}) {
  return new Promise((resolve,reject) => {
   const expected = new crypto.X509Certificate(serverCertificate).fingerprint256;
   const query = new URLSearchParams({uniqueid:identity.uniqueid,uuid:crypto.randomUUID().replaceAll('-',''),...params});
   const req = https.request({host,port,method:'GET',path:`/${endpoint}?${query}`,cert:identity.certificate,key:identity.key,rejectUnauthorized:false,agent:false,timeout:7000},res=>{
-   let body='';res.setEncoding('utf8');res.on('data',c=>{body+=c;if(body.length>2e6)req.destroy(new Error('Oversized Sunshine response'));});
+   let body='';res.on('error',reject);res.setEncoding('utf8');res.on('data',c=>{body+=c;if(body.length>2e6)req.destroy(new Error('Oversized Sunshine response'));});
    res.on('end',()=>{const status=body.match(/status_code="(\d+)"/)?.[1];if(res.statusCode!==200||(status&&status!=='200'))reject(new Error(`Sunshine ${endpoint} failed (${status||res.statusCode})`));else resolve(body);});
   });
-  req.on('socket',socket=>socket.once('secureConnect',()=>{
-   if(socket.getPeerCertificate().fingerprint256!==expected)req.destroy(new Error('Video host certificate changed. Pair this PC again.'));
-   else { onPeer?.(socket.remoteAddress); req.end(); }
-  }));
+  req.once('socket', socket => {
+   if (connectTimeout && socket.connecting) {
+    // Reuse the HTTPS connection for reachability. Slow TLS or response data
+    // after TCP connects must not cause a switch to the fallback address.
+    const timer = setTimeout(() => req.destroy(new Error('Home address did not answer')), connectTimeout);
+    const clear = () => clearTimeout(timer);
+    socket.once('connect', clear);
+    socket.once('close', clear);
+   }
+   socket.once('secureConnect', () => {
+    if (req.destroyed) return;
+    if (socket.getPeerCertificate().fingerprint256 !== expected) {
+     req.destroy(new Error('Video host certificate changed. Pair this PC again.'));
+     return;
+    }
+    onPeer?.(socket.remoteAddress);
+    req.end();
+   });
+  });
   // The timeout option above also counts time spent connecting; req.setTimeout only starts once connected.
   req.on('timeout',()=>req.destroy(new Error('Video host connection timed out')));req.on('error',reject);
  });
 }
 class VideoSession extends EventEmitter {
- constructor({helper,identityPath,profile,probe=reachable,send=request,check=checkVideoRoute}) {
-  super();this.check=check;this.helper=helper;this.identityPath=identityPath;this.profile=profile;this.probe=probe;this.send=send;this.pending=new Set();this.closed=false;this.waitingKey=false;
+ constructor({helper,identityPath,profile,send=request,check=checkVideoRoute}) {
+  super();this.check=check;this.helper=helper;this.identityPath=identityPath;this.profile=profile;this.send=send;this.pending=new Set();this.closed=false;this.waitingKey=false;
   this.header=Buffer.alloc(32);this.headerBytes=0;this.partial=null;
  }
  async prepare(){
   if(!fs.existsSync(this.helper))throw new Error('Orbit video engine is missing. Reinstall Orbit.');
   const identity=JSON.parse(fs.readFileSync(this.identityPath,'utf8'));
   const route=await chooseRoute({
-   profile:this.profile,identity,helper:this.helper,probe:this.probe,
+   profile:this.profile,identity,helper:this.helper,
    send:this.send,check:this.check,closed:()=>this.closed
   });
   if(route&&!this.closed)this.prepared={...route,identity};
@@ -49,8 +63,8 @@ class VideoSession extends EventEmitter {
   const key=crypto.randomBytes(16),iv=Buffer.alloc(16);crypto.randomBytes(4).copy(iv);
   const {width,height,fps,bitrate}=p;
   const active=Number(xml(info,'currentgame'));
-  const response=await this.send(host,httpsPort,identity,p.serverCertificate,active?'resume':'launch',{
-   appid:String(p.appId),mode:`${width}x${height}x${fps}`,additionalStates:'1',sops:'0',rikey:key.toString('hex'),rikeyid:String(iv.readInt32BE()),localAudioPlayMode:'1',surroundAudioInfo:'196610',remoteControllersBitmap:'0',gcmap:'0',gcpersist:'0',corever:'1'});
+  const params={appid:String(p.appId),mode:`${width}x${height}x${fps}`,additionalStates:'1',sops:'0',rikey:key.toString('hex'),rikeyid:String(iv.readInt32BE()),localAudioPlayMode:'1',surroundAudioInfo:'196610',remoteControllersBitmap:'0',gcmap:'0',gcpersist:'0',corever:'1'};
+  const response=await this.send(host,httpsPort,identity,p.serverCertificate,active?'resume':'launch',{params});
   const url=xml(response,'sessionUrl0');if(!url)throw new Error('Sunshine did not return a video session.');
   if(this.closed)return;
   const lines=[host,xml(info,'appversion'),xml(info,'GfeVersion'),url,key.toString('hex'),iv.toString('hex'),`${width} ${height} ${fps} ${bitrate} ${Number(xml(info,'ServerCodecModeSupport'))||1} ${p.codec==='hevc'?256:1}`];

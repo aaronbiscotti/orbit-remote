@@ -124,7 +124,7 @@ class SpaceSession extends EventEmitter {
     this.entering = true;
     const [info] = await Promise.all([this.transport.start(), this.enterSpaces(windows)]);
     if (this.closed || !info) throw new Error('Monitor windows closed.');
-    this.focus(0);
+    if (!windows[0].isFocused()) this.focus(0);
     this.entering = false;
     if (this.connected) this.activateFocused();
     else this.connectionTimer = setTimeout(() => this.finish('The PC did not start streaming. Reopen the stream to try again.'), 20000);
@@ -137,9 +137,11 @@ class SpaceSession extends EventEmitter {
   }
 
   async enterSpaces(windows) {
-    for (const win of windows) {
+    // macOS focuses the last window it takes full screen. Finish on monitor 1
+    // so the normal startup path doesn't have to switch Spaces again.
+    for (let i = windows.length - 1; i >= 0; i--) {
       if (this.closed) throw new Error('Monitor windows closed.');
-      await enterSpace(win);
+      await enterSpace(windows[i]);
     }
   }
 
@@ -203,7 +205,10 @@ class SpaceSession extends EventEmitter {
       return;
     }
     this.receivedKey = true;
-    this.send(this.active, 'video:packet', meta, data);
+    // Electron serializes the whole backing buffer, including adjacent packets.
+    // A compact copy pays for itself when it saves more bytes than it copies.
+    const payload = data.buffer.byteLength > 2 * data.byteLength ? new Uint8Array(data) : data;
+    this.send(this.active, 'video:packet', meta, payload);
   }
 
   handle(sender, action, epoch, data) {

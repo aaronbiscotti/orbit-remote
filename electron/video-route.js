@@ -4,6 +4,8 @@ const { isIP } = require('node:net');
 const { promisify } = require('node:util');
 const { SUNSHINE_BASE_PORT } = require('./ports');
 const exec = promisify(execFile);
+// Only bound the home TCP attempt when there's a second saved address to try.
+const HOME_CONNECT_MS = 300;
 
 const stages = [
   'startup', 'platform setup', 'address and UDP setup', 'audio setup',
@@ -41,23 +43,32 @@ async function checkVideoRoute(helper, address, basePort) {
   return result;
 }
 
-async function chooseRoute({ profile, identity, helper, probe, send, check, closed }) {
+async function chooseRoute({ profile, identity, helper, send, check, closed }) {
   const { host, fallbackHost, serverCertificate } = profile;
   const basePort = Number(profile.port) || SUNSHINE_BASE_PORT;
   const httpsPort = basePort - 5;
   const alternate = fallbackHost && fallbackHost !== host;
   const candidates = alternate ? [host, fallbackHost] : [host];
-  if (alternate && !(await probe(host, httpsPort))) candidates.shift();
   let routeFailure;
   for (const candidate of candidates) {
     if (closed()) return;
-    let peer, info;
+    const hasNext = candidate !== candidates.at(-1);
+    let address, info, checking;
     try {
-      info = await send(candidate, httpsPort, identity, serverCertificate, 'serverinfo', {}, address => { peer = address; });
+      info = await send(candidate, httpsPort, identity, serverCertificate, 'serverinfo', {
+        connectTimeout: hasNext ? HOME_CONNECT_MS : undefined,
+        onPeer(peer) {
+          if (closed()) return;
+          // Start only after the pin matches. Check the same numeric peer while
+          // Sunshine replies, even if a second DNS lookup would pick another IP.
+          address = peer;
+          checking = check(helper, peer, basePort).catch(error => ({ error }));
+        }
+      });
     } catch (error) {
       // A failed pin must always stop the connection, even on a working fallback.
       if (/certificate/i.test(error.message)) throw error;
-      if (candidate !== candidates.at(-1)) continue;
+      if (hasNext) continue;
       if (routeFailure) throw new Error(routeFailure + ' The alternate address also failed.');
       if (['EHOSTUNREACH','ENETUNREACH','EACCES'].includes(error.code)) {
         throw new Error(networkMessage(error.code, 'the PC connection'));
@@ -65,17 +76,16 @@ async function chooseRoute({ profile, identity, helper, probe, send, check, clos
       throw error;
     }
     if (closed()) return;
-    // Never let a second DNS lookup pick a different interface after HTTPS.
-    const address = peer || candidate;
-    const { code, step } = await check(helper, address, basePort);
+    const { code, step, error } = await checking;
     if (closed()) return;
+    if (error) throw error;
     if (code) {
       const failed = networkMessage(code, step === 'udp' ? 'UDP route selection' : 'the RTSP connection');
-      if (candidate !== candidates.at(-1)) { routeFailure = failed; continue; }
+      if (hasNext) { routeFailure = failed; continue; }
       throw new Error(routeFailure ? routeFailure + ` The alternate route also failed (${code}).` : failed);
     }
     return { address, info, httpsPort, alternate: candidate !== host };
   }
 }
 
-module.exports = { checkVideoRoute, chooseRoute, failureMessage };
+module.exports = { HOME_CONNECT_MS, checkVideoRoute, chooseRoute, failureMessage };

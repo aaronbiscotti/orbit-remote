@@ -45,10 +45,3 @@ test('backpressure requests one keyframe and never decodes dependent frames afte
 test('malformed huge payload is rejected before unbounded accumulation',()=>{const v=make();let failed=false;v.on('failure',()=>failed=true);const b=packet(1);b.writeUInt32LE(0xffffffff,4);v.consume(b);assert.ok(failed);assert.ok(v.closed);});
 test('input is numeric, clamped, and monitor switching releases all modifiers',()=>{const v=make();v.input({type:'mouse',action:'move',x:2,y:-1});assert.equal(v.commands[0],'M 32766 0 32767 32767');v.input({type:'key',vk:'13\nQ',action:'down',modifiers:100});assert.equal(v.commands[1],'K 0 1 7');v.selectMonitor(1);assert.deepEqual(v.commands.slice(-4),['K 113 0 7','K 18 0 3','K 17 0 1','K 16 0 0']);});
 test('XML extraction handles escaped session URLs without expanding external entities',()=>{assert.equal(xml('<sessionUrl0>rtspenc://host:49010?a=1&amp;b=2</sessionUrl0>','sessionUrl0'),'rtspenc://host:49010?a=1&b=2');assert.equal(xml('<other>anything</other>','sessionUrl0'),'');});
-test('away from home the session skips the silent home address and asks the fallback',async()=>{
- const identityPath=require.resolve('../package.json');
- const asked=[],probed=[];const send=async host=>{asked.push(host);throw new Error('stop');};
- const session=answers=>new VideoSession({helper:process.execPath,identityPath,profile:{host:'home',fallbackHost:'away',port:1005},probe:async(host,port)=>{probed.push(`${host}:${port}`);return answers;},send});
- await assert.rejects(session(false).start(),/stop/);await assert.rejects(session(true).start(),/stop/);
- assert.deepEqual(probed,['home:1000','home:1000']);assert.deepEqual(asked,['away','home','away']);
-});

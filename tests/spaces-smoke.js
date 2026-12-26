@@ -48,6 +48,7 @@ async function run() {
   session.on('status', status => console.log('session', status));
   try {
     const originalMenu = Menu.getApplicationMenu();
+    const start = performance.now();
     const info = await session.start();
     session.installMenu(Menu, () => {}, () => session.stop());
     const menu = Menu.getApplicationMenu().items.find(item => item.label === 'Monitors').submenu;
@@ -69,6 +70,7 @@ async function run() {
       'Array.from(document.querySelector("canvas").getContext("2d").getImageData(32,32,1,1).data)');
     const active = win => session.active === win && win.isFocused() && session.live;
     await until(() => active(first), 'First monitor did not present video');
+    console.log('First live synthetic frame after', Math.round(performance.now() - start), 'ms including Space transitions');
     const blue = await pixel(first); // Primary PC monitor maps to Sunshine F2.
     assert.ok(blue[2] > 200 && blue[0] < 50, String(blue));
     const inputs = [];
