@@ -31,3 +31,36 @@ function Enable-OrbitSsh {
         New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -DisplayName 'OpenSSH Server (LAN and Tailscale)' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 22 -RemoteAddress LocalSubnet, 100.64.0.0/10 -Profile Any | Out-Null
     }
 }
+
+# The service owns its pairing list and certificate after the initial handoff.
+# A repaired local login must never restore a device revoked by the service.
+function Install-OrbitServiceConfig([string]$UserConfigDir, [string]$ServiceConfigDir) {
+    if (!(Test-Path -LiteralPath $ServiceConfigDir)) {
+        Copy-Item -LiteralPath $UserConfigDir -Destination $ServiceConfigDir -Recurse
+        return
+    }
+
+    $path = Join-Path $ServiceConfigDir 'sunshine_state.json'
+    $service = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+    $local = Get-Content -LiteralPath (Join-Path $UserConfigDir 'sunshine_state.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($service.clients -isnot [array]) { throw 'Cannot read the existing Orbit service pairings.' }
+
+    $changed = $false
+    foreach ($field in 'username', 'passwordSaltHex', 'passwordHashHex') {
+        if (!$local.$field) { throw 'Orbit has not initialized its local login.' }
+        if ($service.$field -cne $local.$field) {
+            $service.$field = $local.$field
+            $changed = $true
+        }
+    }
+    if ($changed) {
+        $temp = Join-Path $ServiceConfigDir ([IO.Path]::GetRandomFileName())
+        try {
+            # Include the fields of each client record in the array.
+            [IO.File]::WriteAllText($temp, ($service | ConvertTo-Json -Depth 3))
+            [IO.File]::Replace($temp, $path, [NullString]::Value)
+        } finally {
+            [IO.File]::Delete($temp)
+        }
+    }
+}

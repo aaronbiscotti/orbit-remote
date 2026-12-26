@@ -1,9 +1,7 @@
 :root {
   --bg: #111111;
   --card: #191919;
-  --card-hover: #202020;
   --pill: #252525;
-  --pill-hover: #2e2e2e;
   --border: #252525;
   --fg: #f2f2f2;
   --muted: #8a8a8a;
@@ -17,7 +15,6 @@
   --radius-pill: 999px;
   --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", "Consolas", monospace;
-  /* Apple Fluid Interfaces + Nintendo Switch + Emil Kowalski asymmetric physics */
   --spring-bounce: cubic-bezier(0.22, 1.38, 0.36, 1);
   --spring-snappy: cubic-bezier(0.16, 1, 0.3, 1);
   --press-curve: cubic-bezier(0.2, 0, 0, 1);
@@ -45,8 +42,7 @@ body {
 
 button,
 input,
-select,
-textarea {
+select {
   font-family: inherit;
 }
 
@@ -72,9 +68,7 @@ textarea {
   background: #333333;
 }
 
-/* ============================================================================
-   Custom Frameless Top Bar (Matches Top-Right of Reference Image)
-   ============================================================================ */
+/* Custom Frameless Top Bar */
 .window-titlebar {
   height: 44px;
   width: 100%;
@@ -142,15 +136,13 @@ textarea {
   transform: rotate(75deg);
 }
 
-/* ============================================================================
-   Top-Left Settings Popover Sheet (Spring Physics)
-   ============================================================================ */
+/* Top-Left Settings Popover Sheet */
 .settings-backdrop {
   position: fixed;
   inset: 44px 0 0 0;
   z-index: 60;
   background: rgba(0, 0, 0, 0.25);
-  animation: fadeBackdrop 160ms ease out;
+  animation: fadeBackdrop 160ms ease-out;
 }
 
 @keyframes fadeBackdrop {
@@ -303,9 +295,7 @@ textarea {
   color: #f87171;
 }
 
-/* ============================================================================
-   Home Shell & Centered Header (Activity / Library Pill Tab Style)
-   ============================================================================ */
+/* Home Shell & Centered Header */
 .home-shell {
   width: 100%;
   height: calc(100vh - 44px);
@@ -358,29 +348,12 @@ textarea {
 }
 
 .pill-tabs {
-  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 4px;
 }
 
-.pill-glider {
-  position: absolute;
-  top: 0;
-  left: 0;
-  height: 30px;
-  border-radius: var(--radius-pill);
-  background: var(--pill);
-  pointer-events: none;
-  z-index: 0;
-  transition:
-    transform 340ms var(--spring-bounce),
-    width 340ms var(--spring-bounce);
-}
-
 .pill-tab {
-  position: relative;
-  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -416,13 +389,7 @@ textarea {
   color: var(--fg);
 }
 
-.pill-tabs.has-glider .pill-tab.active {
-  background: transparent;
-}
-
-/* ============================================================================
-   Outside Section Headers & Rounded #191919 Cards
-   ============================================================================ */
+/* Outside Section Headers & Rounded #191919 Cards */
 .stack-sections {
   display: flex;
   flex-direction: column;
@@ -465,8 +432,7 @@ textarea {
   color: var(--muted);
 }
 
-.section-action,
-.field-hint {
+.section-action {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -475,8 +441,7 @@ textarea {
   color: var(--muted);
 }
 
-.section-action.active-wait,
-.field-hint.active-wait {
+.section-action.active-wait {
   color: #3897ff;
   font-weight: 500;
 }
@@ -517,7 +482,7 @@ textarea {
   border-radius: var(--radius-card);
 }
 
-/* Computer Card (Bot's computer / Asleep style) */
+/* Computer */
 .computer-card {
   min-height: 64px;
   display: flex;
@@ -549,16 +514,14 @@ textarea {
   color: var(--muted);
 }
 
-/* Pill Input Card (+ Message Amina style) */
+/* Text entry */
 .input-pill-card {
   height: 44px;
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 0 8px 0 14px;
-  transition:
-    border-color 180ms ease,
-    transform 240ms var(--spring-snappy);
+  transition: border-color 180ms ease;
 }
 
 .input-pill-card:focus-within {
@@ -599,7 +562,7 @@ textarea {
   color: var(--subtle);
 }
 
-/* Buttons: Asymmetric fast-press (60ms) + spring-rebound (280ms) */
+/* Buttons */
 .soft-pill-btn {
   display: inline-flex;
   align-items: center;
@@ -638,11 +601,6 @@ textarea {
   color: #4ade80;
 }
 
-.soft-pill-btn:disabled {
-  opacity: 0.45;
-  pointer-events: none;
-}
-
 .accent-pill-btn {
   display: inline-flex;
   align-items: center;
@@ -661,7 +619,6 @@ textarea {
   flex-shrink: 0;
   transition:
     transform 280ms var(--spring-bounce),
-    filter 140ms ease,
     opacity 140ms ease;
 }
 
@@ -675,6 +632,7 @@ textarea {
   transition-timing-function: var(--press-curve);
 }
 
+.soft-pill-btn:disabled,
 .accent-pill-btn:disabled {
   opacity: 0.45;
   pointer-events: none;
@@ -688,7 +646,7 @@ textarea {
   border-radius: 8px;
 }
 
-/* Settings Multi-Row Card (Voice / Speed / Language style) */
+/* Settings */
 .settings-card {
   padding: 4px 16px;
   display: flex;
@@ -705,6 +663,8 @@ textarea {
 }
 
 .interactive-row {
+  background: transparent;
+  border: none;
   cursor: pointer;
   border-radius: 8px;
   margin: 0 -6px;
@@ -759,16 +719,10 @@ textarea {
 }
 
 .setting-action-btn {
-  display: inline-flex;
-  align-items: center;
-  background: none;
-  border: none;
   color: var(--accent);
   font-size: 13px;
   font-weight: 500;
   line-height: 1;
-  padding: 0;
-  cursor: pointer;
 }
 
 .setting-action-btn:hover {
@@ -815,7 +769,6 @@ textarea {
     background-color 140ms ease;
 }
 
-/* Apple iOS "Liquid Toggle" thumb stretch on press */
 .sh-switch:active .sh-switch-slider::before {
   width: 16.5px;
 }
@@ -833,9 +786,7 @@ textarea {
   transform: translateX(11.5px);
 }
 
-/* ============================================================================
-   List Items (Paired Devices & Remote PCs)
-   ============================================================================ */
+/* List Items */
 .list-card {
   padding: 2px 16px;
   display: flex;
@@ -849,12 +800,6 @@ textarea {
   align-items: center;
   justify-content: space-between;
   padding: 0;
-}
-
-.paired-item .sh-btn-ghost {
-  height: auto;
-  padding: 0;
-  line-height: 1;
 }
 
 .pc-item {
@@ -909,42 +854,6 @@ textarea {
   color: var(--muted);
 }
 
-/* Compatibility classes for renderer.js */
-.sh-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 28px;
-  padding: 0 12px;
-  border-radius: 8px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  border: none;
-}
-
-.sh-btn-primary {
-  background: var(--accent-gradient);
-  color: #ffffff;
-}
-
-.sh-btn-secondary,
-.sh-btn-outline {
-  background: #282828;
-  border: 1px solid #323232;
-  color: var(--fg);
-}
-
-.sh-btn-ghost {
-  background: transparent;
-  color: var(--muted);
-}
-
-.sh-btn-ghost:hover {
-  color: var(--fg);
-}
-
 .sh-btn-icon {
   background: transparent;
   border: none;
@@ -960,9 +869,7 @@ textarea {
   background: var(--pill);
 }
 
-/* ============================================================================
-   Active Session View
-   ============================================================================ */
+/* Active Session View */
 .session-shell {
   width: 100%;
   height: calc(100vh - 44px);
@@ -1071,6 +978,7 @@ textarea {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  flex-wrap: wrap;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--border);
 }
@@ -1113,12 +1021,6 @@ textarea {
   border-bottom: 1px solid var(--border);
 }
 
-.row-gap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .row-gap-sm {
   display: flex;
   align-items: center;
@@ -1153,9 +1055,7 @@ textarea {
   white-space: nowrap;
 }
 
-/* ============================================================================
-   Toast & Modal
-   ============================================================================ */
+/* Toast & Modal */
 .sh-toast {
   position: fixed;
   bottom: 16px;

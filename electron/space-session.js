@@ -9,13 +9,15 @@ function spaceTargets(monitors, profile) {
   // Old profiles without a map use the same Sunshine F1/F2 order as Moonlight.
   // Never guess replacements for a partially configured or stale mapping.
   const mapped = profile.monitorMap && Object.keys(profile.monitorMap).length > 0;
-  const targets = displays.slice(0, 2).map(({ Index }, slot) =>
-    ({ index: Index, output: mapped ? profile.monitorMap[Index] : slot }));
-  if (targets.some(({ index, output }) => !Number.isInteger(index) || !Number.isInteger(output) || output < 0 || output > 11) ||
-      targets[0].output === targets[1].output) {
+  const indices = displays.slice(0, 2).map(display => display.Index);
+  // Sunshine accepts F1 through F12, numbered from zero in saved profiles.
+  const outputs = indices.map((index, slot) => mapped ? profile.monitorMap[index] : slot);
+  if (indices.some(index => !Number.isInteger(index)) || indices[0] === indices[1] ||
+      outputs.some(output => !Number.isInteger(output) || output < 0 || output > 11) ||
+      outputs[0] === outputs[1]) {
     throw new Error('Orbit needs two mapped Sunshine displays. Choose Full screen or Mac window to keep using Moonlight.');
   }
-  return targets;
+  return outputs;
 }
 
 // setFullScreen is asynchronous on macOS. Starting both transitions together can
@@ -44,8 +46,7 @@ class SpaceSession extends EventEmitter {
     super();
     this.BrowserWindow = BrowserWindow;
     this.transport = transport;
-    this.targets = spaceTargets(monitors, transport.profile);
-    transport.profile = { ...transport.profile, monitorMap: Object.fromEntries(this.targets.map(t => [t.index, t.output])) };
+    this.outputs = spaceTargets(monitors, transport.profile);
     this.windows = [];
     this.epoch = 0;
     this.last = 0;
@@ -100,35 +101,46 @@ class SpaceSession extends EventEmitter {
 
   async start() {
     const profile = this.transport.profile;
-    // Check the helper before asking macOS to switch Spaces. No /launch or
-    // /resume is sent until both the route and windows are ready.
-    await this.transport.prepare();
-    if (this.closed) throw new Error('Monitor windows closed.');
     this.remoteEdits = profile.systemKeys !== 'never';
-    // Create both normal windows on the local desktop before moving either.
-    const windows = this.targets.map((_, i) => this.createWindow(i));
-    const supported = await Promise.all(windows.map(async (win, index) => {
-      await win.loadFile(path.join(__dirname, 'space.html'), { query: { monitor: String(index + 1) } });
-      return win.webContents.executeJavaScript('window.supportedVideoCodecs');
-    }));
+    // Preload both renderers while checking the route. Wait for both before
+    // changing the user's Space or starting a Sunshine session.
+    const windows = this.outputs.map((_, i) => this.createWindow(i));
+    const [, supported] = await Promise.all([
+      this.transport.prepare(),
+      Promise.all(windows.map(async (win, index) => {
+        await win.loadFile(path.join(__dirname, 'space.html'), { query: { monitor: String(index + 1) } });
+        return win.webContents.executeJavaScript('window.supportedVideoCodecs');
+      }))
+    ]);
     if (supported.every(s => s?.hevc)) profile.codec = 'hevc';
     else if (supported.every(s => s?.h264)) profile.codec = 'h264';
     else throw new Error('Video decoding is unavailable. Choose Full screen in Settings to use Moonlight.');
+    if (this.closed) throw new Error('Monitor windows closed.');
     for (const win of windows) {
-      if (this.closed) throw new Error('Monitor windows closed.');
       this.send(win, 'space:init', { codec: profile.codec, remoteEdits: this.remoteEdits });
-      await enterSpace(win);
     }
-    this.focus(0);
-    const info = await this.transport.start();
+    // Sunshine can connect while macOS animates the windows. Focus is transient
+    // during the two transitions, so keep monitor selection and input paused.
+    this.entering = true;
+    const [info] = await Promise.all([this.transport.start(), this.enterSpaces(windows)]);
     if (this.closed || !info) throw new Error('Monitor windows closed.');
-    if (!this.connected) this.connectionTimer = setTimeout(() => this.finish('The PC did not start streaming. Reopen the stream to try again.'), 20000);
+    this.focus(0);
+    this.entering = false;
+    if (this.connected) this.activateFocused();
+    else this.connectionTimer = setTimeout(() => this.finish('The PC did not start streaming. Reopen the stream to try again.'), 20000);
     this.launchInfo = {
       spaces: true,
       // An address choice cannot tell us whether Tailscale is using a relay.
       requested: { resolution: `${info.width}x${info.height}`, fps: info.fps, kbps: info.bitrate, codec: info.codec, route: info.alternate ? 'Fallback address' : 'Primary address' }
     };
     return this.launchInfo;
+  }
+
+  async enterSpaces(windows) {
+    for (const win of windows) {
+      if (this.closed) throw new Error('Monitor windows closed.');
+      await enterSpace(win);
+    }
   }
 
   focus(index = this.last) {
@@ -146,7 +158,7 @@ class SpaceSession extends EventEmitter {
   }
 
   activateFocused() {
-    if (this.closed || !this.connected) return;
+    if (this.closed || this.entering || !this.connected) return;
     const win = this.windows.find(w => !w.isDestroyed() && w.isFocused());
     if (!win || this.active === win) return;
     this.deactivate();
@@ -158,7 +170,7 @@ class SpaceSession extends EventEmitter {
     // a round trip for the switch, then wait for a freshly decoded keyframe.
     this.switchTimer = setTimeout(() => {
       if (win !== this.active || !win.isFocused()) return;
-      this.transport.selectMonitor(this.targets[this.last].index);
+      this.transport.selectMonitor(this.outputs[this.last]);
       this.switchTimer = setTimeout(() => {
         this.acceptVideo = true;
         this.transport.requestKey();
@@ -203,7 +215,7 @@ class SpaceSession extends EventEmitter {
     if (action === 'ack') return this.transport.ack(data);
     if (action === 'keyframe' && this.acceptVideo) return this.transport.requestKey();
     if (!win.isFocused()) return;
-    if (action === 'monitor' && (data === 0 || data === 1)) return this.focus(data);
+    if (action === 'monitor') return this.focus(data);
     if (action === 'drawn' && this.receivedKey && !this.live) {
       clearInterval(this.retry);
       clearTimeout(this.frameTimer);

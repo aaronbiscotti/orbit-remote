@@ -18,7 +18,9 @@ Two Mac Spaces uses the paired Sunshine identity in Orbit’s private `video-ide
 
 `electron/video-session.js` verifies Sunshine’s certificate, negotiates the stream and launches the native helper. The helper uses the pinned `vendor/moonlight-common-c` submodule and statically linked OpenSSL. It sends encoded frames over standard I/O for WebCodecs to decode in the active Space.
 
-The transport limits outstanding video frames, requests a keyframe after a drop and releases each decoded frame after drawing. Both Spaces use the selected stream size and frame rate. The host and network determine the delivered rate. Use the statistics overlay to compare frame rate, round trip, jitter and decode time.
+Orbit checks the route while both hidden windows load. After verifying the route and codecs, it connects to Sunshine while macOS enters full screen one window at a time. Monitor selection waits for both transitions. Input waits for the selected monitor’s first decoded keyframe.
+
+The transport limits outstanding video to eight frames and requests a keyframe after an encoded-frame drop. Short bursts within that budget retain their decoder references. The renderer releases decoded frames after drawing and returns credits when a Space goes inactive. Both Spaces use the selected stream size and frame rate. The host and network determine the delivered rate. Use the statistics overlay to compare frame rate, round trip, jitter and decode time.
 
 The Apple Silicon build requires Xcode command-line tools, CMake and Homebrew OpenSSL 3. Run `npm ci`, then `npm run build:video:mac` to build only the helper and focus utility. Run `npm run dist:mac` to package the Mac app.
 

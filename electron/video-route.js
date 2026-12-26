@@ -45,7 +45,6 @@ async function chooseRoute({ profile, identity, helper, probe, send, check, clos
   const { host, fallbackHost, serverCertificate } = profile;
   const basePort = Number(profile.port) || SUNSHINE_BASE_PORT;
   const httpsPort = basePort - 5;
-  const spaces = profile.windowMode === 'spaces';
   const alternate = fallbackHost && fallbackHost !== host;
   const candidates = alternate ? [host, fallbackHost] : [host];
   if (alternate && !(await probe(host, httpsPort))) candidates.shift();
@@ -60,7 +59,7 @@ async function chooseRoute({ profile, identity, helper, probe, send, check, clos
       if (/certificate/i.test(error.message)) throw error;
       if (candidate !== candidates.at(-1)) continue;
       if (routeFailure) throw new Error(routeFailure + ' The alternate address also failed.');
-      if (spaces && ['EHOSTUNREACH','ENETUNREACH','EACCES'].includes(error.code)) {
+      if (['EHOSTUNREACH','ENETUNREACH','EACCES'].includes(error.code)) {
         throw new Error(networkMessage(error.code, 'the PC connection'));
       }
       throw error;
@@ -68,14 +67,12 @@ async function chooseRoute({ profile, identity, helper, probe, send, check, clos
     if (closed()) return;
     // Never let a second DNS lookup pick a different interface after HTTPS.
     const address = peer || candidate;
-    if (spaces) {
-      const { code, step } = await check(helper, address, basePort);
-      if (closed()) return;
-      if (code) {
-        const failed = networkMessage(code, step === 'udp' ? 'UDP route selection' : 'the RTSP connection');
-        if (candidate !== candidates.at(-1)) { routeFailure = failed; continue; }
-        throw new Error(routeFailure ? routeFailure + ` The alternate route also failed (${code}).` : failed);
-      }
+    const { code, step } = await check(helper, address, basePort);
+    if (closed()) return;
+    if (code) {
+      const failed = networkMessage(code, step === 'udp' ? 'UDP route selection' : 'the RTSP connection');
+      if (candidate !== candidates.at(-1)) { routeFailure = failed; continue; }
+      throw new Error(routeFailure ? routeFailure + ` The alternate route also failed (${code}).` : failed);
     }
     return { address, info, httpsPort, alternate: candidate !== host };
   }

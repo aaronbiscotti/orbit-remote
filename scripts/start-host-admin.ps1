@@ -11,11 +11,6 @@ $engineRoot = Join-Path $repoRoot 'runtime\sunshine\Sunshine'
 $userConfigDir = Join-Path $engineRoot 'config'
 if (!(Test-Path -LiteralPath (Join-Path $engineRoot 'Orbit.Host.exe')) -or !(Test-Path -LiteralPath (Join-Path $userConfigDir 'sunshine.conf'))) { throw 'Extract and set up the complete Windows host first.' }
 
-# Enable SoftwareSASGeneration for remote Ctrl+Alt+Del
-try {
-    Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name 'SoftwareSASGeneration' -Value 3 -Type DWord -Force -ErrorAction SilentlyContinue
-} catch {}
-
 # Windows' SSH server for paired Orbit devices; Orbit's service adds each paired device's key.
 try { Enable-OrbitSsh } catch { Write-Warning "SSH could not be turned on: $($_.Exception.Message)" }
 
@@ -38,17 +33,7 @@ New-Item -ItemType Directory -Force -Path $secureRoot | Out-Null
 Get-ChildItem -LiteralPath $engineRoot -File | Copy-Item -Destination $secureRoot -Force
 # Older versions also ran a renamed copy called sunshine.exe, the same name as the real Sunshine.
 Remove-Item -Path (Join-Path $secureRoot 'sunshine.*') -Force -ErrorAction SilentlyContinue
-# Copy config if missing, and always keep local_admin_key.json + sunshine_state.json credentials synced
-if (!(Test-Path -LiteralPath $secureConfigDir)) {
-    Copy-Item -LiteralPath $userConfigDir -Destination $secureConfigDir -Recurse -Force
-} else {
-    foreach ($cfgFile in @('local_admin_key.json', 'sunshine_state.json', 'sunshine.conf')) {
-        $srcCfg = Join-Path $userConfigDir $cfgFile
-        if (Test-Path -LiteralPath $srcCfg) {
-            Copy-Item -LiteralPath $srcCfg -Destination (Join-Path $secureConfigDir $cfgFile) -Force
-        }
-    }
-}
+Install-OrbitServiceConfig -UserConfigDir $userConfigDir -ServiceConfigDir $secureConfigDir
 $exe = Join-Path $secureRoot 'Orbit.Host.exe'
 $config = Join-Path $secureConfigDir 'sunshine.conf'
 
@@ -71,5 +56,4 @@ if ($agentRunning.Count -eq 0) {
     } finally { $orbitStarted.Dispose() }
 }
 
-[IO.File]::WriteAllText((Join-Path $userConfigDir 'administrator-control.enabled'), 'Administrator service requested by this PC owner.')
 Write-Output 'Orbit administrator service started. Reconnect from your Mac.'

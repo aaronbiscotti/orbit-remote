@@ -2,15 +2,16 @@
 // Decode directly into Orbit's existing canvas; never buffer a movie-sized queue.
 class OrbitVideo {
  constructor(canvas, callbacks, codec) {
-  this.selectedCodec=codec;this.visible=true;
+  this.selectedCodec=codec;this.visible=false;
   this.canvas=canvas;this.ctx=canvas.getContext('2d',{alpha:false,desynchronized:true});this.callbacks=callbacks;
-  this.pending=new Map();this.received=0;this.rendered=0;this.started=performance.now();this.needKey=true;
+  this.pending=new Map();
   this.unsubscribe=orbit.onVideoPacket((meta,data)=>this.packet(meta,data));
-  this.unstatus=orbit.onVideoStatus(status=>{if(status.type==='network')this.network=status;if(status.type==='error')callbacks.error(status.message||`Video connection failed (${status.code})`);});
-  this.timer=setInterval(()=>this.stats(),2000);
+  this.unstatus=orbit.onVideoStatus(status=>{this.network=status;});
+ }
+ startAudio(){
   this.audioContext=new AudioContext({sampleRate:48000,latencyHint:'interactive'});
   this.audioContext.resume().catch(()=>{});
-  this.audioDecoder=new AudioDecoder({output:frame=>this.playAudio(frame),error:()=>{}});
+  this.audioDecoder=new AudioDecoder({output:frame=>this.playAudio(frame),error:error=>this.callbacks.error(error.message)});
   this.audioDecoder.configure({codec:'opus',sampleRate:48000,numberOfChannels:2});
  }
  codec(bytes){
@@ -27,24 +28,23 @@ class OrbitVideo {
   if(this.closed)return;
   if(!this.visible){if(meta.kind===1)orbit.ackVideo(meta.id);return;}
   if(meta.kind===2){
+   if(!this.audioDecoder)this.startAudio();
    if(this.audioDecoder.state==='configured'&&this.audioDecoder.decodeQueueSize<15)this.audioDecoder.decode(new EncodedAudioChunk({type:'key',timestamp:meta.timestamp,data}));
    return;
   }
   if(meta.kind!==1)return;
-  this.received++;
-  if(this.needKey&&!meta.key){orbit.ackVideo(meta.id);return;}
+  if(!this.decoder&&!meta.key){orbit.ackVideo(meta.id);return;}
+  // The transport already limits unacknowledged video to eight frames. Resetting
+  // a healthy decoder during a short burst loses references and stalls until IDR.
+  this.pending.set(meta.timestamp,{id:meta.id,hostLatency:meta.hostLatency,arrived:performance.now()});
   try {
    if(!this.decoder){
     const codec=this.selectedCodec==='hevc'?'hev1.1.6.L153.B0':this.codec(data);
     this.decoder=new VideoDecoder({output:frame=>this.draw(frame),error:error=>this.recover(error)});
-    this.config={codec,hardwareAcceleration:'prefer-hardware',optimizeForLatency:true};
-    this.decoder.configure(this.config);
+    this.decoder.configure({codec,hardwareAcceleration:'prefer-hardware',optimizeForLatency:true});
    }
-   if(this.decoder.decodeQueueSize>(this.hasFrame?3:20)){this.recover();orbit.ackVideo(meta.id);return;}
-   this.needKey=false;
-   this.pending.set(meta.timestamp,{...meta,arrived:performance.now()});
    this.decoder.decode(new EncodedVideoChunk({type:meta.key?'key':'delta',timestamp:meta.timestamp,data}));
-  }catch(error){orbit.ackVideo(meta.id);this.recover(error);}
+  }catch(error){this.recover(error);}
  }
  draw(frame){
   const meta=this.pending.get(frame.timestamp);this.pending.delete(frame.timestamp);
@@ -52,14 +52,18 @@ class OrbitVideo {
    if(this.closed||!this.visible||!meta)return;
    if(this.canvas.width!==frame.displayWidth||this.canvas.height!==frame.displayHeight){this.canvas.width=frame.displayWidth;this.canvas.height=frame.displayHeight;}
    this.ctx.drawImage(frame,0,0);this.rendered++;this.hasFrame=true;
-   this.decodeTime=meta?performance.now()-meta.arrived:0;this.hostLatency=meta?.hostLatency||0;
-   this.callbacks.frame(frame.displayWidth,frame.displayHeight);
+   this.decodeTime=performance.now()-meta.arrived;this.hostLatency=meta.hostLatency;
+   this.callbacks.frame();
   }finally{frame.close();if(meta)orbit.ackVideo(meta.id);}
  }
- recover(error){
+ resetDecoder(){
   for(const meta of this.pending.values())orbit.ackVideo(meta.id);this.pending.clear();
-  if(this.decoder&&this.decoder.state!=='closed')this.decoder.close();this.decoder=null;this.needKey=true;orbit.requestVideoKeyframe();
-  if(error){this.errors=(this.errors||0)+1;if(this.errors===1||this.errors%120===0)this.callbacks.error(error.message||'Video decoding failed');}
+  if(this.decoder&&this.decoder.state!=='closed')this.decoder.close();this.decoder=null;
+ }
+ recover(error){
+  this.resetDecoder();
+  orbit.requestVideoKeyframe();
+  this.callbacks.error(error.message||'Video decoding failed');
  }
  playAudio(frame){
   try{
@@ -73,25 +77,28 @@ class OrbitVideo {
  }
  stats(){
   const now=performance.now(),seconds=(now-this.started)/1000;
-  if(!this.visible){this.started=now;this.received=0;this.rendered=0;return;}
-  const stats={receivedFps:Math.round(this.received/seconds),renderedFps:Math.round(this.rendered/seconds),networkMs:this.network?.rtt||0,jitterMs:this.network?.variance||0,decodeMs:Math.round((this.decodeTime||0)*10)/10,hostMs:this.hostLatency||0};
-  this.callbacks.stats(stats);this.started=now;this.received=0;this.rendered=0;
+  const stats={renderedFps:Math.round(this.rendered/seconds),networkMs:this.network?.rtt,jitterMs:this.network?.variance,decodeMs:Math.round((this.decodeTime||0)*10)/10,hostMs:this.hostLatency};
+  this.callbacks.stats(stats);this.started=now;this.rendered=0;
  }
  setVisible(visible){
   if(this.visible===visible)return;
   this.visible=visible;
   if(!visible){
-   for(const meta of this.pending.values())orbit.ackVideo(meta.id);this.pending.clear();
-   if(this.decoder&&this.decoder.state!=='closed')this.decoder.close();this.decoder=null;this.needKey=true;
-   this.audioContext.suspend().catch(()=>{});
-  }else{this.audioAt=0;this.audioContext.resume().catch(()=>{});orbit.requestVideoKeyframe();}
+   clearInterval(this.timer);
+   this.resetDecoder();
+   this.audioContext?.suspend().catch(()=>{});
+  }else{
+   // SpaceSession requests the first keyframe after the monitor switch settles.
+   this.started=performance.now();this.rendered=0;
+   this.timer=setInterval(()=>this.stats(),2000);
+   this.audioAt=0;this.audioContext?.resume().catch(()=>{});
+  }
  }
  close(){
   this.closed=true;clearInterval(this.timer);this.unsubscribe();this.unstatus();
-  for(const meta of this.pending.values())orbit.ackVideo(meta.id);this.pending.clear();
-  if(this.decoder&&this.decoder.state!=='closed')this.decoder.close();
-  if(this.audioDecoder.state!=='closed')this.audioDecoder.close();
-  this.audioContext.close();
+  this.resetDecoder();
+  if(this.audioDecoder&&this.audioDecoder.state!=='closed')this.audioDecoder.close();
+  this.audioContext?.close();
  }
 }
 window.OrbitVideo=OrbitVideo;

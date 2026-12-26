@@ -9,19 +9,20 @@ function encode(json, bin) {
 }
 
 test('a message without binary is one write; a binary part is a second write', () => {
-  assert.equal(encode({ type: 'mouse', x: 0.5 }).writes.length, 1);
+  assert.equal(encode({ type: 'proc_list' }).writes.length, 1);
   assert.equal(encode({ type: 'fs_upload' }, Buffer.from([1, 2, 3])).writes.length, 2);
+  assert.throws(() => encode({ type: 'clipboard_set', text: 'a'.repeat(2 * 1024 * 1024) }), /limit/);
 });
 
 test('messages survive any chunking and back-to-back delivery', () => {
-  const a = encode({ type: 'frame', seq: 1 }, Buffer.alloc(40000, 7)).all;
+  const a = encode({ type: 'fs_download_result', ok: true }, Buffer.alloc(40000, 7)).all;
   const b = encode({ type: 'hello', name: 'Zoë' }).all;
   const stream = Buffer.concat([a, b]);
   for (const size of [1, 7, 16384, stream.length]) {
     const got = [];
-    const acc = new FrameAccumulator((json, bin) => got.push([json, bin.length]));
+    const acc = new FrameAccumulator((json, bin) => got.push([json, bin]));
     for (let i = 0; i < stream.length; i += size) acc.push(stream.subarray(i, i + size));
-    assert.deepEqual(got, [[{ type: 'frame', seq: 1 }, 40000], [{ type: 'hello', name: 'Zoë' }, 0]]);
+    assert.deepEqual(got, [[{ type: 'fs_download_result', ok: true }, Buffer.alloc(40000, 7)], [{ type: 'hello', name: 'Zoë' }, Buffer.alloc(0)]]);
   }
 });
 

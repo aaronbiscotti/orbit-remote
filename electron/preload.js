@@ -1,5 +1,11 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+function subscribe(channel, callback) {
+  const listener = (_event, data) => callback(data);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
 contextBridge.exposeInMainWorld('orbit', {
   getAppInfo: () => ipcRenderer.invoke('app:info'),
   setStreamSettings: (settings) => ipcRenderer.invoke('settings:stream', settings),
@@ -30,34 +36,12 @@ contextBridge.exposeInMainWorld('orbit', {
   syncClipboardToPc: () => ipcRenderer.invoke('client:sync-clipboard-to-pc'),
   uploadFileDialog: (remoteDir) => ipcRenderer.invoke('client:upload-file-dialog', { remoteDir }),
 
-  sessionTab: (tab) => ipcRenderer.invoke('client:tab', tab),
+  ensureControl: () => ipcRenderer.invoke('client:ensure-control'),
   focusVideo: index => ipcRenderer.invoke('video:focus', index),
   startVideo: (options) => ipcRenderer.invoke('video:start', options),
-  onVideoStatus: (callback) => {
-    const handler = (_event, data) => callback(data);
-    ipcRenderer.on('video:status', handler);
-    return () => ipcRenderer.removeListener('video:status', handler);
-  },
-
-  // Event Subscriptions
-  onEvent: (callback) => {
-    const handler = (_event, data) => callback(data);
-    ipcRenderer.on('client:event', handler);
-    return () => ipcRenderer.removeListener('client:event', handler);
-  },
-  onPairComplete: (callback) => {
-    const handler = (_event, data) => callback(data);
-    ipcRenderer.on('client:pair-Complete', handler);
-    return () => ipcRenderer.removeListener('client:pair-Complete', handler);
-  },
-  onDisconnected: (callback) => {
-    const handler = (_event, data) => callback(data);
-    ipcRenderer.on('client:disconnected', handler);
-    return () => ipcRenderer.removeListener('client:disconnected', handler);
-  },
-  onUpdateEvent: (callback) => {
-    const handler = (_event, data) => callback(data);
-    ipcRenderer.on('app:update-event', handler);
-    return () => ipcRenderer.removeListener('app:update-event', handler);
-  }
+  onVideoStatus: callback => subscribe('video:status', callback),
+  onEvent: callback => subscribe('client:event', callback),
+  onPairComplete: callback => subscribe('client:pair-Complete', callback),
+  onDisconnected: callback => subscribe('client:disconnected', callback),
+  onUpdateEvent: callback => subscribe('app:update-event', callback)
 });

@@ -1,81 +1,54 @@
 /* global orbit */
 (() => {
   let isWindows = false;
-  let currentMode = 'host';
+  let currentMode;
   let inSession = false;
   const isMac = navigator.platform.startsWith('Mac');
   let hasVideoProfile = false;
   let sessionGeneration = 0;
   let currentFileParentPath = '';
   let currentFilePath = '';
-  let pendingPairingsList = [];
+  let pendingPair;
   let lastPairedSignature = null;
   let toastTimeout = null;
   let audioCtx = null;
-  let tactileSoundsEnabled = localStorage.getItem('orbit_tactile_sounds') !== 'false';
 
   const $ = (id) => document.getElementById(id);
   document.documentElement.classList.toggle('mac', isMac);
+  const soundToggle = $('soundEffectsToggle');
+  soundToggle.checked = localStorage.getItem('orbit_tactile_sounds') !== 'false';
 
-  // ============================================================================
-  // Nintendo Switch Audio-Visual Synesthesia (Synthesized Micro-Acoustics)
-  // ============================================================================
-  function playTactileSound(kind = 'tick') {
-    if (!tactileSoundsEnabled) return;
+  // Waveform, start and end frequencies in Hz, gain and duration in seconds.
+  // The short ramp to near silence prevents a click when the oscillator stops.
+  const cues = {
+    tab: ['sine', 580, 840, 0.032, 0.022],
+    'switch-on': ['triangle', 520, 880, 0.035, 0.028],
+    'switch-off': ['triangle', 720, 420, 0.03, 0.026],
+    pop: ['sine', 640, 980, 0.04, 0.038],
+    tick: ['sine', 500, 190, 0.028, 0.014]
+  };
+
+  function playTactileSound(kind) {
+    if (!soundToggle.checked) return;
     try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      if (!audioCtx) audioCtx = new Ctx();
+      audioCtx ??= new AudioContext();
       if (audioCtx.state === 'suspended') audioCtx.resume();
-
+      const [wave, start, end, volume, duration] = cues[kind];
       const now = audioCtx.currentTime;
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
       osc.connect(gain);
       gain.connect(audioCtx.destination);
-
-      if (kind === 'tab') {
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(580, now);
-        osc.frequency.exponentialRampToValueAtTime(840, now + 0.018);
-        gain.gain.setValueAtTime(0.032, now);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.022);
-        osc.start(now);
-        osc.stop(now + 0.024);
-      } else if (kind === 'switch-on') {
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(520, now);
-        osc.frequency.exponentialRampToValueAtTime(880, now + 0.024);
-        gain.gain.setValueAtTime(0.035, now);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.028);
-        osc.start(now);
-        osc.stop(now + 0.03);
-      } else if (kind === 'switch-off') {
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(720, now);
-        osc.frequency.exponentialRampToValueAtTime(420, now + 0.022);
-        gain.gain.setValueAtTime(0.03, now);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.026);
-        osc.start(now);
-        osc.stop(now + 0.028);
-      } else if (kind === 'pop') {
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(640, now);
-        osc.frequency.exponentialRampToValueAtTime(980, now + 0.032);
-        gain.gain.setValueAtTime(0.04, now);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.038);
-        osc.start(now);
-        osc.stop(now + 0.04);
-      } else {
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(500, now);
-        osc.frequency.exponentialRampToValueAtTime(190, now + 0.012);
-        gain.gain.setValueAtTime(0.028, now);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.014);
-        osc.start(now);
-        osc.stop(now + 0.016);
-      }
-    } catch {}
+      osc.type = wave;
+      osc.frequency.setValueAtTime(start, now);
+      osc.frequency.exponentialRampToValueAtTime(end, now + duration - 0.002);
+      gain.gain.setValueAtTime(volume, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+      osc.start(now);
+      osc.stop(now + duration + 0.002);
+    } catch (error) {
+      console.warn('Could not play UI sound', error);
+    }
   }
 
   function showBanner(msg) {
@@ -92,34 +65,12 @@
     $('bannerBar').classList.add('hidden');
   });
 
-  // ============================================================================
-  // Mode Switching (This PC vs Remote PCs) + Sliding Spring Glider
-  // ============================================================================
-  function syncTabGlider() {
-    const tabsEl = $('homeTabs');
-    const glider = $('homeTabGlider');
-    if (!tabsEl || !glider) return;
-    const activeBtn = modeHostVisibleAndActive();
-    if (!activeBtn || activeBtn.offsetWidth === 0) return;
-    tabsEl.classList.add('has-glider');
-    glider.style.width = `${activeBtn.offsetWidth}px`;
-    glider.style.transform = `translateX(${activeBtn.offsetLeft}px)`;
-  }
-
-  function modeHostVisibleAndActive() {
-    return currentMode === 'host' && !$('modeHostBtn').classList.contains('hidden')
-      ? $('modeHostBtn')
-      : $('modeClientBtn');
-  }
-
-  function setMode(mode, userInitiated = false) {
-    if (userInitiated && mode !== currentMode) {
-      playTactileSound('tab');
-    }
+  function setMode(mode) {
+    if (mode === currentMode) return;
+    if (currentMode) playTactileSound('tab');
     currentMode = mode;
     $('modeHostBtn').classList.toggle('active', mode === 'host');
     $('modeClientBtn').classList.toggle('active', mode === 'client');
-    requestAnimationFrame(syncTabGlider);
 
     $('hostView').classList.toggle('hidden', mode !== 'host');
     $('clientHomeView').classList.toggle('hidden', mode !== 'client');
@@ -128,13 +79,10 @@
     if (mode === 'client') refreshPcCards();
   }
 
-  $('modeHostBtn').addEventListener('click', () => setMode('host', true));
-  $('modeClientBtn').addEventListener('click', () => setMode('client', true));
-  window.addEventListener('resize', syncTabGlider);
+  $('modeHostBtn').addEventListener('click', () => setMode('host'));
+  $('modeClientBtn').addEventListener('click', () => setMode('client'));
 
-  // ============================================================================
   // This PC (Windows Host)
-  // ============================================================================
   let hostTimer;
   let hostRefreshing = false;
 
@@ -154,8 +102,10 @@
       const st = await orbit.getHostStatus();
       if (!st.supported || !hostVisible()) return;
 
-      const ip = (st.network && st.network.primaryAddress) || '127.0.0.1';
-      $('hostPrimaryIp').textContent = ip;
+      const ip = st.network?.primaryAddress;
+      const reachable = ip && ip !== '127.0.0.1';
+      $('hostPrimaryIp').textContent = reachable ? ip : 'No network address';
+      $('copyPrimaryIpBtn').disabled = !reachable;
 
       const dot = $('hostStatusDot');
       const statusLabel = $('hostStatusLabel');
@@ -167,144 +117,120 @@
         statusLabel.textContent = 'Starting...';
       }
 
-      const isSystem = st.privilege === 'SYSTEM' || st.privilege === 'Administrator';
-      const checkIcon = $('adminStatusIcon');
-      const statusText = $('adminStatusText');
-      const enableBtn = $('enableSystemAccessBtn');
-      const repairBtn = $('settingsRepairAdminBtn');
-
-      if (isSystem) {
-        checkIcon.classList.remove('hidden');
-        statusText.textContent = 'Active';
-        enableBtn.classList.add('hidden');
-        if (repairBtn && !repairBtn.disabled) repairBtn.textContent = 'Active · Re-apply';
-      } else {
-        checkIcon.classList.add('hidden');
-        statusText.textContent = 'Standard';
-        enableBtn.classList.remove('hidden');
-        if (!enableBtn.disabled) enableBtn.textContent = 'Enable';
-        if (repairBtn && !repairBtn.disabled) repairBtn.textContent = 'Enable';
-      }
-
-      // Pending pairing requests
-      pendingPairingsList = st.pendingPairs || [];
+      if (!$('settingsRepairAdminBtn').disabled) showAdminStatus(st.privilege);
+      pendingPair = st.pendingPairs?.[0];
       const hint = $('pendingPairHint');
-      if (pendingPairingsList.length > 0) {
-        const latest = pendingPairingsList[0];
-        hint.textContent = `● ${latest.name || 'Mac'} waiting`;
-        hint.className = 'field-hint active-wait';
-      } else {
-        hint.textContent = '4-digit PIN';
-        hint.className = 'field-hint';
-      }
+      hint.textContent = pendingPair ? `${pendingPair.name || 'Mac'} waiting` : '4-digit PIN';
+      hint.classList.toggle('active-wait', Boolean(pendingPair));
 
-      // Paired devices list (only rebuild DOM when signature changes)
-      const paired = st.pairedClients || [];
-      const nextSig = JSON.stringify(paired.map((p) => `${p.uuid}:${p.name}`));
-      if (nextSig !== lastPairedSignature) {
-        lastPairedSignature = nextSig;
-        const section = $('pairedDevicesSection');
-        const listEl = $('pairedClientsList');
-        listEl.innerHTML = '';
-        if (paired.length === 0) {
-          section.classList.add('hidden');
-        } else {
-          section.classList.remove('hidden');
-          for (const item of paired) {
-            const row = document.createElement('div');
-            row.className = 'paired-item';
-
-            const left = document.createElement('div');
-            left.className = 'item-left';
-
-            const d = document.createElement('span');
-            d.className = 'dot online';
-
-            const nameSpan = document.createElement('span');
-            nameSpan.className = 'item-title';
-            nameSpan.textContent = item.name || 'Mac';
-
-            left.appendChild(d);
-            left.appendChild(nameSpan);
-
-            const btn = document.createElement('button');
-            btn.className = 'sh-btn sh-btn-ghost sh-btn-sm';
-            btn.textContent = 'Remove';
-            btn.addEventListener('click', async () => {
-              playTactileSound('tick');
-              await orbit.revokeClient(item.uuid);
-              lastPairedSignature = null;
-              refreshHostStatus();
-            });
-
-            row.appendChild(left);
-            row.appendChild(btn);
-            listEl.appendChild(row);
-          }
-        }
-      }
+      showPairedDevices(st.pairedClients);
     } catch {
-      // The host can be restarting while its status is requested.
+      $('hostStatusLabel').textContent = 'Unavailable';
+      $('hostStatusDot').classList.remove('online');
     } finally {
       hostRefreshing = false;
       if (hostVisible()) hostTimer = setTimeout(refreshHostStatus, 5000);
     }
   }
 
-  $('copyPrimaryIpBtn').addEventListener('click', async () => {
-    playTactileSound('pop');
-    const ip = $('hostPrimaryIp').textContent;
-    await orbit.copyText(ip);
-    const btn = $('copyPrimaryIpBtn');
-    const label = $('copyPrimaryIpText');
-    btn.classList.add('pop-success');
-    if (label) label.textContent = 'Copied';
-    else btn.textContent = 'Copied';
-    setTimeout(() => {
-      btn.classList.remove('pop-success');
-      if (label) label.textContent = 'Copy';
-      else btn.textContent = 'Copy';
-    }, 1400);
-  });
+  function showPairedDevices(paired = []) {
+    // Polls with unchanged device IDs and names should leave focused Remove buttons intact.
+    const signature = JSON.stringify(paired);
+    if (signature === lastPairedSignature) return;
+    lastPairedSignature = signature;
+    $('pairedDevicesSection').classList.toggle('hidden', paired.length === 0);
+    const listEl = $('pairedClientsList');
+    listEl.textContent = '';
+    for (const item of paired) {
+      const row = document.createElement('div');
+      row.className = 'paired-item';
 
-  async function applyAdminService() {
-    const enableBtn = $('enableSystemAccessBtn');
-    const repairBtn = $('settingsRepairAdminBtn');
-    const statusText = $('adminStatusText');
-    try {
-      if (enableBtn) {
-        enableBtn.disabled = true;
-        enableBtn.textContent = 'Enabling...';
-      }
-      if (repairBtn) {
-        repairBtn.disabled = true;
-        repairBtn.textContent = 'Applying...';
-      }
-      if (statusText) statusText.textContent = 'Applying...';
+      const left = document.createElement('div');
+      left.className = 'item-left';
 
-      await orbit.enableSystemAccess();
-      if (statusText) statusText.textContent = 'Active';
-      if (enableBtn) enableBtn.classList.add('hidden');
-      showBanner('Administrator service is active.');
-    } catch (err) {
-      showBanner(err.message || 'Could not enable administrator access.');
-    } finally {
-      if (enableBtn) {
-        enableBtn.disabled = false;
-        enableBtn.textContent = 'Enable';
-      }
-      if (repairBtn) {
-        repairBtn.disabled = false;
-      }
-      await refreshHostStatus();
+      const dot = document.createElement('span');
+      dot.className = 'dot online';
+
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'item-title';
+      nameSpan.textContent = item.name || 'Mac';
+
+      left.appendChild(dot);
+      left.appendChild(nameSpan);
+
+      const btn = document.createElement('button');
+      btn.className = 'section-link';
+      btn.textContent = 'Remove';
+      btn.addEventListener('click', async () => {
+        playTactileSound('tick');
+        btn.disabled = true;
+        try {
+          const result = await orbit.revokeClient(item.uuid);
+          if (!result.ok) showBanner('The PC could not remove this device.');
+          await refreshHostStatus();
+        } catch (error) {
+          showBanner(error.message);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      row.appendChild(left);
+      row.appendChild(btn);
+      listEl.appendChild(row);
     }
   }
 
-  $('enableSystemAccessBtn').addEventListener('click', (e) => {
-    e.stopPropagation();
-    playTactileSound('tick');
-    applyAdminService();
+  $('copyPrimaryIpBtn').addEventListener('click', async () => {
+    try {
+      await orbit.copyText($('hostPrimaryIp').textContent);
+    } catch (error) {
+      return showBanner(error.message);
+    }
+    playTactileSound('pop');
+    const btn = $('copyPrimaryIpBtn');
+    const label = $('copyPrimaryIpText');
+    btn.classList.add('pop-success');
+    label.textContent = 'Copied';
+    setTimeout(() => {
+      btn.classList.remove('pop-success');
+      label.textContent = 'Copy';
+    }, 1400);
   });
+
+  function showAdminStatus(privilege) {
+    const active = privilege === 'SYSTEM' || privilege === 'Administrator';
+    $('adminRowItem').disabled = false;
+    $('enableSystemAccess').classList.toggle('hidden', active);
+    $('adminStatusText').textContent = active ? 'Active' : 'Standard';
+    $('settingsRepairAdminBtn').textContent = active ? 'Active · Re-apply' : 'Enable';
+  }
+
+  async function applyAdminService() {
+    playTactileSound('tick');
+    const repair = $('settingsRepairAdminBtn');
+    const row = $('adminRowItem');
+    repair.disabled = row.disabled = true;
+    const previousLabel = repair.textContent;
+    repair.textContent = 'Applying…';
+    try {
+      const result = await orbit.enableSystemAccess();
+      showAdminStatus(result.privilege);
+      showBanner('Administrator service is active.');
+    } catch (error) {
+      repair.textContent = previousLabel;
+      showBanner(error.message || 'Could not enable administrator access.');
+    } finally {
+      repair.disabled = row.disabled = false;
+      refreshHostStatus();
+    }
+  }
+
+  $('adminRowItem').addEventListener('click', () => {
+    if ($('enableSystemAccess').classList.contains('hidden')) showBanner('Administrator service is active.');
+    else applyAdminService();
+  });
+  $('settingsRepairAdminBtn').addEventListener('click', applyAdminService);
 
   $('hostPairBtn').addEventListener('click', async () => {
     const pin = $('hostPinInput').value.replace(/\D/g, '');
@@ -314,8 +240,9 @@
     }
     try {
       $('hostPairBtn').disabled = true;
-      const target = pendingPairingsList[0] || { id: '', name: 'Mac' };
-      await orbit.pairMac(target.id || '', pin, target.name || 'Mac');
+      if (!pendingPair) await refreshHostStatus();
+      if (!pendingPair) return showBanner('Start pairing in Orbit on your Mac first.');
+      await orbit.pairMac(pendingPair.id, pin, pendingPair.name);
       $('hostPinInput').value = '';
       showBanner('Device paired! You can now connect from your Mac.');
       await refreshHostStatus();
@@ -330,43 +257,33 @@
     if (e.key === 'Enter') $('hostPairBtn').click();
   });
 
-  $('keepAwakeToggle').addEventListener('change', (e) => {
-    const checked = e.target.checked;
-    playTactileSound(checked ? 'switch-on' : 'switch-off');
-    if ($('settingsKeepAwakeToggle')) $('settingsKeepAwakeToggle').checked = checked;
-    orbit.setKeepAwake(checked);
-  });
+  const wakeSwitches = [$('keepAwakeToggle'), $('settingsKeepAwakeToggle')];
+  for (const toggle of wakeSwitches) {
+    toggle.addEventListener('change', () => {
+      playTactileSound(toggle.checked ? 'switch-on' : 'switch-off');
+      for (const control of wakeSwitches) control.checked = toggle.checked;
+      orbit.setKeepAwake(toggle.checked);
+    });
+  }
 
-  $('adminRowItem')?.addEventListener('click', (e) => {
-    if (e.target.closest('#enableSystemAccessBtn')) return;
-    playTactileSound('tick');
-    if (!$('enableSystemAccessBtn').classList.contains('hidden')) {
-      $('enableSystemAccessBtn').click();
-    } else {
-      showBanner('Administrator service is active.');
-    }
-  });
-
-  $('updatesRowItem')?.addEventListener('click', () => {
-    playTactileSound('tick');
-    $('checkUpdatesBtn').click();
-  });
-
-  // ============================================================================
-  // Remote PCs (Client View)
-  // ============================================================================
+  // Main merges discovery into the current saved list before returning cards.
   async function refreshPcCards() {
-    const res = await orbit.listPcs();
-    const grid = $('pcCardsGrid');
-    const empty = $('emptyPcState');
-    grid.innerHTML = '';
-
-    const list = res;
-    if (list.length === 0) {
-      empty.classList.remove('hidden');
-      return;
+    const button = $('refreshPcsBtn');
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      renderPcCards(await orbit.listPcs());
+    } catch (error) {
+      showBanner(error.message);
+    } finally {
+      button.disabled = false;
     }
-    empty.classList.add('hidden');
+  }
+
+  function renderPcCards(list) {
+    const grid = $('pcCardsGrid');
+    grid.textContent = '';
+    $('emptyPcState').classList.toggle('hidden', list.length !== 0);
 
     for (const pc of list) {
       const card = document.createElement('div');
@@ -386,8 +303,9 @@
 
       const subEl = document.createElement('div');
       subEl.className = 'item-sub';
-      const status = pc.online ? (pc.paired ? 'Paired' : 'Ready to pair')
-        : (pc.canTryVideo ? 'Control offline' : 'Offline');
+      let status = 'Checking…';
+      if (pc.online === true) status = pc.paired ? 'Paired' : 'Ready to pair';
+      if (pc.online === false) status = pc.canTryVideo ? 'Control offline' : 'Offline';
       // Show the address under the name only when the name isn't already the address.
       subEl.textContent = shownName === pc.address ? status : `${pc.address} · ${status}`;
 
@@ -401,14 +319,14 @@
       actions.className = 'row-gap-sm';
 
       const mainBtn = document.createElement('button');
-      mainBtn.className = pc.paired ? 'sh-btn sh-btn-primary sh-btn-sm' : 'sh-btn sh-btn-secondary sh-btn-sm';
+      mainBtn.className = pc.paired ? 'accent-pill-btn sh-btn-sm' : 'soft-pill-btn sh-btn-sm';
       mainBtn.textContent = pc.canTryVideo ? 'Try video' : (pc.paired ? 'Connect' : 'Pair');
       mainBtn.disabled = !pc.online && !pc.canTryVideo;
       mainBtn.addEventListener('click', () => {
         if (pc.paired) {
-          startSession(pc.address, pc.name || pc.address);
+          startSession(pc.address, shownName);
         } else {
-          beginClientPairing(pc.address, pc.name || pc.address);
+          beginClientPairing(pc.address, shownName);
         }
       });
 
@@ -418,9 +336,12 @@
       delBtn.textContent = '✕';
       delBtn.addEventListener('click', async () => {
         // Removing forgets the pairing and stream settings, so ask first.
-        if (!confirm(`Remove ${pc.name || pc.address}? You will need to pair it again.`)) return;
-        await orbit.removePc(pc.address);
-        refreshPcCards();
+        if (!confirm(`Remove ${shownName}? You will need to pair it again.`)) return;
+        try {
+          renderPcCards(await orbit.removePc(pc.address));
+        } catch (error) {
+          showBanner(error.message);
+        }
       });
 
       actions.appendChild(mainBtn);
@@ -442,9 +363,8 @@
     }
     try {
       $('confirmAddPcBtn').disabled = true;
-      await orbit.addPc(addr);
+      renderPcCards(await orbit.addPc(addr));
       $('addPcAddressInput').value = '';
-      await refreshPcCards();
     } catch (err) {
       showBanner(err.message || 'Could not add PC.');
     } finally {
@@ -459,7 +379,7 @@
   async function beginClientPairing(address, label) {
     try {
       const res = await orbit.startPairing(address);
-      $('pairModalHostLabel').textContent = label || address;
+      $('pairModalHostLabel').textContent = label;
       $('pairModalPinDisplay').textContent = res.pin;
       $('pairPinModal').classList.remove('hidden');
     } catch (err) {
@@ -476,15 +396,13 @@
     $('pairPinModal').classList.add('hidden');
     if (data.paired) {
       showBanner('Paired. Select Connect to manage your PC.');
-      refreshPcCards();
+      renderPcCards(data.computers);
     } else {
       showBanner(data.error || 'Pairing did not complete.');
     }
   });
 
-  // ============================================================================
   // Remote session
-  // ============================================================================
   function showDesktopPanel(id) {
     for (const panel of ['connectingPanel', 'controlOnlyPanel', 'externalStreamPanel']) {
       $(panel).classList.toggle('hidden', panel !== id);
@@ -539,7 +457,7 @@
     streamControls(false);
     let info;
     try {
-      info = await orbit.startVideo({ quality: $('sessionQualitySelect').value, singleWindow });
+      info = await orbit.startVideo({ singleWindow });
     } catch (error) {
       if (generation !== sessionGeneration) return;
       streamControls(false, !singleWindow && $('windowMode').value === 'spaces');
@@ -564,7 +482,9 @@
       if (generation !== sessionGeneration) return;
       if (!result.running) await startGpuVideo(singleWindow);
       else if (!result.focused) showBanner('The stream is open. Select it from the Dock.');
-    } catch(error) { $('externalStreamStatus').textContent = error.message; }
+    } catch (error) {
+      if (generation === sessionGeneration) $('externalStreamStatus').textContent = error.message;
+    }
   }
   $('openPairedMoonlight').addEventListener('click', () => startGpuVideo(true));
   $('openStreamWindowBtn').addEventListener('click', () => openStream(0));
@@ -578,8 +498,9 @@
     }
   });
 
-  function exitSessionUi() {
+  function exitSessionUi(refresh = true) {
     sessionGeneration++;
+    tabRequest++;
     inSession = false;
     hasVideoProfile = false;
     currentFileParentPath = currentFilePath = '';
@@ -591,13 +512,19 @@
     $('nextStreamHint').classList.add('hidden');
     $('sessionView').classList.add('hidden');
     $('homeShell').classList.remove('hidden');
+    $('bannerBar').classList.add('hidden');
 
-    setMode(currentMode);
+    if (refresh) refreshPcCards();
   }
 
   $('disconnectBtn').addEventListener('click', async () => {
-    await orbit.disconnectSession();
-    exitSessionUi();
+    const generation = sessionGeneration;
+    try {
+      await orbit.disconnectSession();
+      if (generation === sessionGeneration) exitSessionUi(false);
+    } catch (error) {
+      if (generation === sessionGeneration) showBanner(error.message);
+    }
   });
 
   orbit.onDisconnected((info) => {
@@ -617,15 +544,17 @@
     $('tabProcesses').classList.toggle('hidden', tabName !== 'processes');
   }
 
+  // Connecting control may take longer than the user's next tab selection.
+  let tabRequest = 0;
   async function switchSessionTab(tabName) {
-    const generation = sessionGeneration;
+    const request = ++tabRequest;
     try {
-      await orbit.sessionTab(tabName);
+      if (tabName !== 'desktop') await orbit.ensureControl();
     } catch (error) {
-      if (generation === sessionGeneration) showBanner(error.message);
+      if (request === tabRequest) showBanner(error.message);
       return;
     }
-    if (generation !== sessionGeneration) return;
+    if (request !== tabRequest) return;
     showSessionTab(tabName);
     if (tabName === 'terminal') $('termInput').focus();
     if (tabName === 'files') orbit.send({ type: 'fs_list', path: currentFilePath });
@@ -636,27 +565,27 @@
     btn.addEventListener('click', () => switchSessionTab(btn.dataset.tab));
   });
 
-  // ============================================================================
   // Session Toolbar Actions
-  // ============================================================================
   $('sasBtn').addEventListener('click', () => {
     orbit.send({ type: 'sas' });
-    showBanner('Sent Ctrl+Alt+Del (Secure Attention Sequence) to PC.');
   });
 
-  $('sessionQualitySelect').addEventListener('change', e => saveQuality(e.target.value));
+  $('sessionQualitySelect').addEventListener('change', e => savePreferences({ qualityMode: e.target.value }));
 
   $('syncClipBtn').addEventListener('click', async () => {
-    await orbit.syncClipboardToPc();
-    showBanner('Clipboard synced to remote PC.');
+    const generation = sessionGeneration;
+    try {
+      const result = await orbit.syncClipboardToPc();
+      if (generation === sessionGeneration) showBanner(result.ok ? 'Clipboard sent.' : 'No clipboard text sent.');
+    } catch (error) {
+      if (generation === sessionGeneration) showBanner(error.message);
+    }
   });
 
-  // ============================================================================
   // Terminal, Files & Processes Events
-  // ============================================================================
   function appendTerm(text) {
     const out = $('termOutput');
-    out.textContent += text;
+    out.append(text);
     out.scrollTop = out.scrollHeight;
   }
 
@@ -664,7 +593,7 @@
     const cmd = $('termInput').value.trim();
     if (!cmd) return;
     const shell = $('termShellSelect').value;
-    appendTerm(`\nPS> ${cmd}\n`);
+    appendTerm(`\n${shell === 'cmd' ? 'CMD' : 'PS'}> ${cmd}\n`);
     $('termInput').value = '';
     orbit.send({ type: 'exec_cmd', command: cmd, shell });
   });
@@ -682,11 +611,11 @@
   });
 
   $('fileUpBtn').addEventListener('click', () => {
-    orbit.send({ type: 'fs_list', path: currentFileParentPath || '' });
+    orbit.send({ type: 'fs_list', path: currentFileParentPath });
   });
 
   $('fileRefreshBtn').addEventListener('click', () => {
-    orbit.send({ type: 'fs_list', path: currentFilePath || '' });
+    orbit.send({ type: 'fs_list', path: currentFilePath });
   });
 
   $('fileUploadBtn').addEventListener('click', async () => {
@@ -694,9 +623,12 @@
       showBanner('Open a drive or folder first before uploading.');
       return;
     }
-    const res = await orbit.uploadFileDialog(currentFilePath);
-    if (res && res.ok) {
-      showBanner(`Uploading ${res.name}...`);
+    const generation = sessionGeneration;
+    try {
+      const result = await orbit.uploadFileDialog(currentFilePath);
+      if (generation === sessionGeneration && result.ok) showBanner(`Uploading ${result.name}…`);
+    } catch (error) {
+      if (generation === sessionGeneration) showBanner(error.message);
     }
   });
 
@@ -706,67 +638,58 @@
 
   $('powerLockBtn').addEventListener('click', () => {
     orbit.send({ type: 'sys_power', action: 'lock' });
-    showBanner('Locked Windows PC.');
   });
 
   $('powerRestartBtn').addEventListener('click', () => {
     orbit.send({ type: 'sys_power', action: 'restart' });
-    showBanner('Restarting Windows PC in 5 seconds...');
   });
 
   orbit.onEvent((msg) => {
     if (!inSession) return;
     if (msg.error) { showBanner(msg.error); return; }
-    if (msg.type === 'exec_result') {
+    if (msg.type === 'sys_power_result') {
+      showBanner(msg.ok ? `PC accepted the ${msg.action} request.` : `PC could not ${msg.action}.`);
+    } else if (msg.type === 'sas_result') {
+      showBanner(msg.ok ? 'PC accepted Ctrl+Alt+Del.' : 'PC could not send Ctrl+Alt+Del.');
+    } else if (msg.type === 'proc_kill_result') {
+      if (!msg.ok) showBanner(`Could not end process ${msg.pid}.`);
+      else if (!$('tabProcesses').classList.contains('hidden')) orbit.send({ type: 'proc_list' });
+    } else if (msg.type === 'exec_result') {
       if (msg.stdout) appendTerm(msg.stdout);
       if (msg.stderr) appendTerm(msg.stderr);
+      if (msg.exitCode) appendTerm(`\nExit code ${msg.exitCode}\n`);
     } else if (msg.type === 'fs_list_result') {
       currentFilePath = msg.path || '';
       currentFileParentPath = msg.parent || '';
       $('fileCurrentPath').textContent = currentFilePath || 'Computer (Drives)';
 
       const container = $('fileListContainer');
-      container.innerHTML = '';
+      container.textContent = '';
       const entries = msg.entries || [];
       for (const item of entries) {
         const row = document.createElement('div');
         row.className = 'table-row';
 
-        const left = document.createElement('div');
-        left.className = 'row-gap-sm';
         const name = document.createElement('span');
         name.className = 'item-title';
-        name.textContent = item.isDir ? `📁 ${item.name}` : `📄 ${item.name}`;
-        left.appendChild(name);
-
+        name.textContent = item.name;
         const right = document.createElement('div');
         right.className = 'row-gap-sm';
-        if (item.isDir) {
-          const openBtn = document.createElement('button');
-          openBtn.className = 'sh-btn sh-btn-outline sh-btn-sm';
-          openBtn.textContent = 'Open';
-          openBtn.addEventListener('click', () => {
-            orbit.send({ type: 'fs_list', path: item.path });
-          });
-          right.appendChild(openBtn);
-        } else {
-          const kb = Math.max(1, Math.round((item.size || 0) / 1024));
-          const sz = document.createElement('span');
-          sz.className = 'footer-muted';
-          sz.textContent = `${kb.toLocaleString()} KB`;
-          right.appendChild(sz);
-
-          const dlBtn = document.createElement('button');
-          dlBtn.className = 'sh-btn sh-btn-outline sh-btn-sm';
-          dlBtn.textContent = 'Download';
-          dlBtn.addEventListener('click', () => {
-            orbit.send({ type: 'fs_download', path: item.path });
-            showBanner(`Downloading ${item.name} to Downloads...`);
-          });
-          right.appendChild(dlBtn);
+        if (!item.isDir && Number.isFinite(item.size)) {
+          const size = document.createElement('span');
+          size.className = 'footer-muted';
+          size.textContent = `${Math.ceil(item.size / 1024).toLocaleString()} KiB`;
+          right.appendChild(size);
         }
-
-        row.appendChild(left);
+        const action = document.createElement('button');
+        action.className = 'soft-pill-btn sh-btn-sm';
+        action.textContent = item.isDir ? 'Open' : 'Download';
+        action.addEventListener('click', () => {
+          orbit.send({ type: item.isDir ? 'fs_list' : 'fs_download', path: item.path });
+          if (!item.isDir) showBanner(`Downloading ${item.name} to Downloads…`);
+        });
+        right.appendChild(action);
+        row.appendChild(name);
         row.appendChild(right);
         container.appendChild(row);
       }
@@ -775,13 +698,13 @@
     } else if (msg.type === 'fs_upload_result') {
       if (msg.ok) {
         showBanner('Upload complete.');
-        orbit.send({ type: 'fs_list', path: currentFilePath });
+        if (!$('tabFiles').classList.contains('hidden')) orbit.send({ type: 'fs_list', path: currentFilePath });
       } else {
-        showBanner(msg.error || 'Upload failed.');
+        showBanner('Upload failed.');
       }
     } else if (msg.type === 'proc_list_result') {
       const container = $('procListContainer');
-      container.innerHTML = '';
+      container.textContent = '';
       const procs = msg.processes || [];
       for (const p of procs) {
         const row = document.createElement('div');
@@ -790,7 +713,7 @@
         const left = document.createElement('div');
         const title = document.createElement('div');
         title.className = 'item-title';
-        title.textContent = p.title ? `${p.name} — ${p.title}` : p.name;
+        title.textContent = p.title ? `${p.name} · ${p.title}` : p.name;
         const sub = document.createElement('div');
         sub.className = 'item-sub';
         sub.textContent = `PID ${p.pid} · ${p.memoryMb} MB`;
@@ -798,16 +721,10 @@
         left.appendChild(sub);
 
         const killBtn = document.createElement('button');
-        killBtn.className = 'sh-btn sh-btn-outline sh-btn-sm';
+        killBtn.className = 'soft-pill-btn sh-btn-sm';
         killBtn.textContent = 'End Task';
         killBtn.addEventListener('click', () => {
           orbit.send({ type: 'proc_kill', pid: p.pid });
-          const generation = sessionGeneration;
-          setTimeout(() => {
-            if (generation === sessionGeneration && !$('tabProcesses').classList.contains('hidden')) {
-              orbit.send({ type: 'proc_list' });
-            }
-          }, 400);
         });
 
         row.appendChild(left);
@@ -817,18 +734,15 @@
     }
   });
 
-  // ============================================================================
   // Frameless Window, Settings Popover & Auto-Update Controls
-  // ============================================================================
-  $('winMinBtn')?.addEventListener('click', () => orbit.minimizeWindow?.());
-  $('winMaxBtn')?.addEventListener('click', () => orbit.maximizeWindow?.());
-  $('winCloseBtn')?.addEventListener('click', () => orbit.closeWindow?.());
+  $('winMinBtn').addEventListener('click', () => orbit.minimizeWindow());
+  $('winMaxBtn').addEventListener('click', () => orbit.maximizeWindow());
+  $('winCloseBtn').addEventListener('click', () => orbit.closeWindow());
 
   function setSettingsOpen(open) {
     const popover = $('settingsPopover');
     const backdrop = $('settingsBackdrop');
     const gearBtn = $('checkUpdatesCircleBtn');
-    if (!popover || !backdrop || !gearBtn) return;
     popover.classList.toggle('hidden', !open);
     backdrop.classList.toggle('hidden', !open);
     gearBtn.classList.toggle('is-open', open);
@@ -869,163 +783,117 @@
     catch (error) { showBanner(error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); }
   }, true);
 
-  $('checkUpdatesCircleBtn')?.addEventListener('click', () => {
-    const isOpen = !$('settingsPopover')?.classList.contains('hidden');
+  $('checkUpdatesCircleBtn').addEventListener('click', () => {
+    const isOpen = !$('settingsPopover').classList.contains('hidden');
     playTactileSound(isOpen ? 'switch-off' : 'switch-on');
     setSettingsOpen(!isOpen);
   });
 
-  $('settingsBackdrop')?.addEventListener('click', () => {
+  $('settingsBackdrop').addEventListener('click', () => {
     playTactileSound('tick');
     setSettingsOpen(false);
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !$('settingsPopover')?.classList.contains('hidden')) {
+    if (e.key === 'Escape' && !$('settingsPopover').classList.contains('hidden')) {
       setSettingsOpen(false);
     }
   });
 
-  // Saving Mac preferences must never relaunch the active Moonlight process.
-  async function saveQuality(mode) {
-    try {
-      const saved = await orbit.setStreamSettings({ qualityMode: mode });
-      syncQualityButtons(saved.qualityMode);
-      if (inSession) $('nextStreamHint').classList.remove('hidden');
-    } catch (error) {
-      showBanner(error.message);
-      const previous = document.querySelector('#settingsQualitySegment .seg-btn.active');
-      if (previous) syncQualityButtons(previous.dataset.quality);
-    }
-  }
-
-  function syncQualityButtons(mode) {
-    document.querySelectorAll('#settingsQualitySegment .seg-btn').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.quality === mode);
-    });
-    if ($('sessionQualitySelect')) {
-      $('sessionQualitySelect').value = mode;
-    }
-  }
-
   const macFields = ['windowMode', 'systemKeys', 'streamSize', 'crispRate'];
-  function showMacSettings(settings) {
-    for (const field of macFields) $(field).value = settings[field];
-    const spaces = settings.windowMode === 'spaces';
+  const qualityButtons = document.querySelectorAll('#settingsQualitySegment .seg-btn');
+  function showPreferences({ qualityMode, macStream }) {
+    for (const button of qualityButtons) button.classList.toggle('active', button.dataset.quality === qualityMode);
+    $('sessionQualitySelect').value = qualityMode;
+    if (!isMac) return;
+    for (const field of macFields) $(field).value = macStream[field];
+    const spaces = macStream.windowMode === 'spaces';
     $('spacesKeys').classList.toggle('hidden', !spaces);
     $('macMonitorKeys').classList.toggle('hidden', spaces);
     $('systemKeys').options[0].textContent = spaces ? 'Send edit keys to PC' : 'In a window';
   }
-  for (const field of macFields) {
-    $(field).addEventListener('change', async () => {
+
+  // Stream preferences are saved for the next launch, never reapplied to an active player.
+  let preferenceRequest = 0;
+  async function savePreferences(changes) {
+    const request = ++preferenceRequest;
+    try {
+      const settings = await orbit.setStreamSettings(changes);
+      if (request !== preferenceRequest) return;
+      showPreferences(settings);
+      if (inSession) $('nextStreamHint').classList.remove('hidden');
+    } catch (error) {
+      if (request !== preferenceRequest) return;
+      showBanner(error.message);
       try {
-        const saved = await orbit.setStreamSettings({ macStream: { [field]: $(field).value } });
-        showMacSettings(saved.macStream);
-        if (inSession) $('nextStreamHint').classList.remove('hidden');
-      } catch (error) {
-        showBanner(error.message);
-        showMacSettings((await orbit.getAppInfo()).clientConfig.macStream);
+        const info = await orbit.getAppInfo();
+        if (request === preferenceRequest) showPreferences(info.clientConfig);
+      } catch (readError) {
+        if (request === preferenceRequest) showBanner(readError.message);
       }
-    });
+    }
   }
 
-  document.querySelectorAll('#settingsQualitySegment .seg-btn').forEach((btn) => {
-    btn.addEventListener('click', async () => {
+  for (const field of macFields) {
+    $(field).addEventListener('change', () => savePreferences({ macStream: { [field]: $(field).value } }));
+  }
+
+  for (const button of qualityButtons) {
+    button.addEventListener('click', () => {
       playTactileSound('tab');
-      await saveQuality(btn.dataset.quality);
-    });
-  });
-
-  // Settings Popover: Tactile UI Sounds Toggle
-  if ($('soundEffectsToggle')) {
-    $('soundEffectsToggle').checked = tactileSoundsEnabled;
-    $('soundEffectsToggle').addEventListener('change', (e) => {
-      tactileSoundsEnabled = e.target.checked;
-      localStorage.setItem('orbit_tactile_sounds', String(tactileSoundsEnabled));
-      if (tactileSoundsEnabled) playTactileSound('switch-on');
+      savePreferences({ qualityMode: button.dataset.quality });
     });
   }
 
-  // Settings Popover: Keep PC Awake Sync
-  $('settingsKeepAwakeToggle')?.addEventListener('change', (e) => {
-    const checked = e.target.checked;
-    playTactileSound(checked ? 'switch-on' : 'switch-off');
-    if ($('keepAwakeToggle')) $('keepAwakeToggle').checked = checked;
-    orbit.setKeepAwake(checked);
+  soundToggle.addEventListener('change', () => {
+    localStorage.setItem('orbit_tactile_sounds', String(soundToggle.checked));
+    playTactileSound('switch-on');
   });
 
-  // Settings Popover: Re-apply administrator service
-  $('settingsRepairAdminBtn')?.addEventListener('click', () => {
-    playTactileSound('tick');
-    applyAdminService();
-  });
+  function showUpdate({ commit, message }) {
+    if (commit) {
+      $('updateVersionLabel').textContent = `Automatic · ${commit}`;
+      $('settingsCommitBadge').textContent = commit;
+      $('settingsCommitBadge').classList.remove('hidden');
+    }
+    showBanner(message);
+  }
+  orbit.onUpdateEvent(showUpdate);
 
-  // Settings Popover: Check Updates Button
-  $('settingsCheckUpdatesBtn')?.addEventListener('click', () => {
-    playTactileSound('tick');
-    $('checkUpdatesBtn')?.click();
-  });
+  $('updatesRowItem').addEventListener('click', () => $('checkUpdatesBtn').click());
+  $('settingsCheckUpdatesBtn').addEventListener('click', () => $('checkUpdatesBtn').click());
 
   $('checkUpdatesBtn').addEventListener('click', async () => {
     playTactileSound('tick');
     const btn = $('checkUpdatesBtn');
     const popBtn = $('settingsCheckUpdatesBtn');
-    const prev = btn.textContent;
-    btn.textContent = 'Checking...';
-    btn.disabled = true;
-    if (popBtn) {
-      popBtn.textContent = 'Checking...';
-      popBtn.disabled = true;
-    }
+    btn.disabled = popBtn.disabled = true;
+    btn.textContent = popBtn.textContent = 'Checking…';
     try {
-      const res = await orbit.checkForUpdates();
-      if (res && res.commit) {
-        $('updateVersionLabel').textContent = `Automatic · ${res.commit}`;
-        if ($('settingsCommitBadge')) $('settingsCommitBadge').textContent = `v1.0 · ${res.commit}`;
-      }
-      if (res && res.message) {
-        showBanner(res.message);
-      }
-    } catch {
-      showBanner('Update check complete.');
+      showUpdate(await orbit.checkForUpdates());
+    } catch (error) {
+      showBanner(error.message || 'Update check failed.');
     } finally {
-      btn.textContent = prev;
-      btn.disabled = false;
-      if (popBtn) {
-        popBtn.textContent = 'Check now';
-        popBtn.disabled = false;
-      }
+      btn.textContent = 'Check for updates';
+      popBtn.textContent = 'Check now';
+      btn.disabled = popBtn.disabled = false;
     }
   });
 
-  if (orbit.onUpdateEvent) {
-    orbit.onUpdateEvent((evt) => {
-      if (evt && evt.commit) {
-        $('updateVersionLabel').textContent = `Automatic · ${evt.commit}`;
-        if ($('settingsCommitBadge')) $('settingsCommitBadge').textContent = `v1.0 · ${evt.commit}`;
-      }
-      if (evt && evt.message) {
-        showBanner(evt.message);
-      }
-    });
-  }
-
   async function init() {
     const info = await orbit.getAppInfo();
-    isWindows = Boolean(info.isWindows);
-    const qMode = info.clientConfig?.qualityMode || 'crisp';
-    syncQualityButtons(qMode);
-    if (isMac) showMacSettings(info.clientConfig.macStream);
-    showStreamShortcuts(info.clientConfig?.streamShortcuts);
-
-    if (!isWindows) {
-      $('modeHostBtn').classList.add('hidden');
-      setMode('client');
-    } else {
+    isWindows = info.isWindows;
+    showPreferences(info.clientConfig);
+    showStreamShortcuts(info.clientConfig.streamShortcuts);
+    if (isWindows) {
       setMode('host');
       orbit.setKeepAwake(true);
+    } else {
+      // A paired GPU profile can stream while control discovery is still pending.
+      renderPcCards(info.clientConfig.computers);
+      setMode('client');
     }
   }
 
-  init();
+  init().catch(error => showBanner(error.message));
 })();

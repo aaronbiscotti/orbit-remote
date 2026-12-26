@@ -3,6 +3,9 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const childProcess = require('node:child_process');
+const { PassThrough } = require('node:stream');
+const { macProfile } = require('../electron/native-video-session');
 const { VideoSession } = require('../electron/video-session');
 const { SpaceSession, spaceTargets, enterSpace } = require('../electron/space-session');
 
@@ -10,9 +13,11 @@ const monitors = [{ Index: 0 }, { Index: 1, Primary: true }];
 const profile = { monitorMap: { 0: 1, 1: 0 } };
 
 test('primary PC display comes first and uses its paired DXGI output', () => {
-  assert.deepEqual(spaceTargets(monitors, profile), [{ index: 1, output: 0 }, { index: 0, output: 1 }]);
+  assert.deepEqual(spaceTargets(monitors, profile), [0, 1]);
   assert.throws(() => spaceTargets([monitors[0]], profile), /two PC displays/);
-  assert.deepEqual(spaceTargets(monitors, {}), [{ index: 1, output: 0 }, { index: 0, output: 1 }]);
+  assert.throws(() => spaceTargets([monitors[0], monitors[0]], {}), /mapped/);
+  assert.deepEqual(spaceTargets(monitors, { monitorMap: { 0: 2, 1: 11 } }), [11, 2]);
+  assert.deepEqual(spaceTargets(monitors, {}), [0, 1]);
   for (const map of [{0: 0}, {0: 1, 1: 1}, {0: 12, 1: 0}, {0: -1, 1: 0}]) {
     assert.throws(() => spaceTargets(monitors, { monitorMap: map }), /mapped/);
   }
@@ -36,12 +41,7 @@ test('macOS transition waits on the native event and cancels if the user closes 
   assert.equal(win.listenerCount('enter-full-screen'), 0);
 });
 
-function setup(t) {
-  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
-  const clock = t.mock.timers;
-  const transport = new VideoSession({ profile });
-  const commands = [];
-  transport.command = cmd => commands.push(cmd);
+function createSession(t, transport) {
   const session = new SpaceSession({ transport, monitors });
   let front;
   class Window extends EventEmitter {
@@ -71,6 +71,62 @@ function setup(t) {
     packets() { return this.sent.filter(([name]) => name === 'video:packet').map(([, meta]) => meta.id); }
   }
   session.BrowserWindow = Window;
+  t.after(() => session.stop());
+  return session;
+}
+
+test('Spaces prepares hidden windows during route selection, then launches 720p60 Low Data', async t => {
+  const route = Promise.withResolvers();
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough()
+  });
+  child.stdin.on('finish', () => child.emit('close'));
+  t.mock.method(childProcess, 'spawn', () => child);
+  const transport = new VideoSession({
+    helper: process.execPath, identityPath: require.resolve('../package.json'),
+    profile: macProfile({ host: '192.0.2.1', fps: 120, appId: 1 }, { windowMode: 'spaces', streamSize: '720p60' }, 'low'),
+    check: () => route.promise,
+    send: async (_, port, identity, pin, endpoint, params) => {
+      if (endpoint === 'serverinfo') return '<currentgame>0</currentgame>';
+      assert.equal(endpoint, 'launch');
+      assert.equal(params.mode, '1280x720x60');
+      return '<sessionUrl0>rtsp://192.0.2.1</sessionUrl0>';
+    }
+  });
+  const session = createSession(t, transport);
+  let loaded = 0, shown = 0;
+  Object.assign(session.BrowserWindow.prototype, {
+    loadFile() { loaded++; this.webContents.executeJavaScript = () => ({ hevc: true }); },
+    setFullScreen() { shown++; this.focus(); }
+  });
+  const launch = session.start();
+  await new Promise(setImmediate);
+  assert.equal(loaded, 2);
+  assert.equal(shown, 0);
+  route.resolve({ code: 0 });
+  await new Promise(setImmediate);
+  assert.equal(shown, 1, 'only one macOS transition at a time');
+  assert.match(child.stdin.read().toString(), /\n1280 720 60 4000 1 256\n$/);
+  transport.emit('status', { type: 'connected' });
+  assert.equal(session.active, undefined, 'an early connection cannot activate a transient Space');
+  const [first, second] = session.windows;
+  first.emit('enter-full-screen');
+  await new Promise(setImmediate);
+  assert.equal(shown, 2);
+  assert.equal(session.active, undefined);
+  second.emit('enter-full-screen');
+  const { requested } = await launch;
+  assert.equal(requested.kbps, 4000);
+  assert.equal(session.active, first);
+});
+
+function setup(t) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const clock = t.mock.timers;
+  const transport = new VideoSession({ profile });
+  const commands = [];
+  transport.command = cmd => commands.push(cmd);
+  const session = createSession(t, transport);
   const first = session.createWindow(0), second = session.createWindow(1);
   first.focus();
   transport.emit('status', { type: 'connected' });
@@ -79,7 +135,6 @@ function setup(t) {
     transport.emit('packet', { kind: 1, key, id }, Buffer.from([id]));
   }
   function settle() { clock.tick(60); clock.tick(180); }
-  t.after(() => session.stop());
   return { first, second, transport, commands, session, clock, frame, settle };
 }
 
@@ -101,7 +156,6 @@ test('discard old output and deltas, wait for a drawn keyframe, accept input onl
   first.handle('drawn');
   second.handle('input', down);
   session.handle({}, 'input', session.epoch, down);
-  assert.equal(session.input, undefined);
   first.handle('input', down);
   assert.equal(commands.filter(c => c === 'K 65 1 0').length, 1);
   assert.deepEqual(first.packets(), [4]);

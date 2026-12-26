@@ -15,7 +15,6 @@
     "build:video:mac": "bash scripts/build-video-mac.sh",
     "test:spaces:mac": "electron tests/spaces-smoke.js",
     "test:video": "node --test tests/video-session.test.js tests/video-renderer.test.js tests/native-video-session.test.js",
-    "dist:mac:gpu": "npm run build:video:mac && electron-builder --mac zip --arm64",
     "test": "node --test \"tests/*.test.js\""
   },
   "build": {

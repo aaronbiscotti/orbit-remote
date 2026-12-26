@@ -1,16 +1,13 @@
 <!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Orbit</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <!-- Custom Frameless Top Window Bar -->
+  <!-- Window controls -->
   <div class="window-titlebar">
     <div class="titlebar-left">
       <button id="checkUpdatesCircleBtn" class="circle-icon-btn" title="Settings" aria-label="Settings" aria-expanded="false">
@@ -36,18 +33,18 @@
     </div>
   </div>
 
-  <!-- Settings Popover Sheet (Top-Left Anchored, Spring Physics) -->
+  <!-- Settings -->
   <div id="settingsBackdrop" class="settings-backdrop hidden"></div>
   <aside id="settingsPopover" class="settings-popover soft-card hidden" aria-label="Settings">
     <div class="popover-head">
       <span class="popover-title">Settings</span>
-      <span id="settingsCommitBadge" class="popover-badge">v1.0 · Live</span>
+      <span id="settingsCommitBadge" class="popover-badge hidden"></span>
     </div>
 
     <div class="popover-group mac-only">
       <span class="popover-label">Stream quality</span>
       <div id="settingsQualitySegment" class="segmented-pills">
-        <button type="button" class="seg-btn active" data-quality="crisp">Crisp</button>
+        <button type="button" class="seg-btn" data-quality="crisp">Crisp</button>
         <button type="button" class="seg-btn" data-quality="balanced">Balanced</button>
         <button type="button" class="seg-btn" data-quality="low">Low Data</button>
       </div>
@@ -75,6 +72,7 @@
         <span class="setting-name">Video size &amp; fps</span>
         <select id="streamSize" class="sh-select">
           <option value="original">1080p · PC default</option>
+          <option value="720p60">720p · 60</option>
           <option value="1080p60">1080p · 60</option>
           <option value="1080p120">1080p · 120</option>
           <option value="1440p60">1440p · 60</option>
@@ -132,53 +130,47 @@
   </aside>
 
   <!-- Toast Notification -->
-  <div id="bannerBar" class="sh-toast hidden">
+  <div id="bannerBar" role="status" class="sh-toast hidden">
     <span id="bannerText"></span>
     <button id="bannerCloseBtn" class="sh-btn-icon" title="Dismiss" aria-label="Dismiss">
       <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
     </button>
   </div>
 
-  <!-- ===================================================================== -->
   <!-- HOME SHELL                                                            -->
-  <!-- ===================================================================== -->
   <div id="homeShell" class="home-shell">
     <div class="home-container">
-      <!-- Centered Hero & Pill Tabs (Activity / Library style) -->
       <header class="hero-header">
         <div class="hero-title-row">
-          <img id="brandHeroLogo" src="assets/icon.png?v=3" class="hero-logo" alt="Orbit" />
+          <img src="assets/icon.png?v=3" class="hero-logo" alt="Orbit" />
           <span class="brand-name">Orbit</span>
         </div>
 
-        <div id="homeTabs" class="pill-tabs">
-          <span id="homeTabGlider" class="pill-glider" aria-hidden="true"></span>
-          <button id="modeHostBtn" class="pill-tab active">This PC</button>
+        <div class="pill-tabs">
+          <button id="modeHostBtn" class="pill-tab host-only">This PC</button>
           <button id="modeClientBtn" class="pill-tab">Remote PCs</button>
         </div>
       </header>
 
-      <!-- ================================================================= -->
       <!-- TAB 1: THIS PC (Windows Host)                                     -->
-      <!-- ================================================================= -->
-      <section id="hostView" class="stack-sections">
+      <section id="hostView" class="stack-sections host-only">
         <!-- Section 1: Computer -->
         <div class="section-block" style="--i: 0">
           <div class="section-head">
             <span class="section-title">Computer</span>
-            <span id="hostEngineStatus" class="section-action">
-              <span id="hostStatusDot" class="dot online"></span>
-              <span id="hostStatusLabel">Online</span>
+            <span class="section-action">
+              <span id="hostStatusDot" class="dot"></span>
+              <span id="hostStatusLabel">Checking…</span>
             </span>
           </div>
 
           <div class="soft-card computer-card">
             <div class="computer-info">
-              <code id="hostPrimaryIp" class="computer-ip">127.0.0.1</code>
+              <code id="hostPrimaryIp" class="computer-ip">Checking…</code>
               <span class="computer-sub">Enter this address in Orbit on your Mac</span>
             </div>
-            <button id="copyPrimaryIpBtn" class="soft-pill-btn icon-pill-btn">
-              <svg id="copyIpIcon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <button id="copyPrimaryIpBtn" disabled class="soft-pill-btn icon-pill-btn">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
                 <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
               </svg>
@@ -220,7 +212,7 @@
           <div id="pairedClientsList" class="soft-card list-card"></div>
         </div>
 
-        <!-- Section 4: Settings (Voice / Speed / Language multi-row card style) -->
+        <!-- System -->
         <div class="section-block" style="--i: 3">
           <div class="section-head">
             <span class="section-title">System</span>
@@ -228,19 +220,18 @@
           </div>
 
           <div class="soft-card settings-card">
-            <div id="adminRowItem" class="setting-row interactive-row" role="button" tabindex="0" title="Enable the administrator service or check its status. This also turns on SSH for your paired Macs (home network and Tailscale only).">
+            <button id="adminRowItem" disabled class="setting-row interactive-row" title="Enable the administrator service or check its status. This also turns on SSH for your paired Macs (home network and Tailscale only).">
               <span class="setting-name">
                 <svg class="row-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
                 </svg>
                 <span>Administrator service</span>
               </span>
-              <div class="setting-right">
-                <span id="adminStatusIcon" class="hidden"></span>
-                <span id="adminStatusText" class="setting-val">Active</span>
-                <button id="enableSystemAccessBtn" class="setting-action-btn hidden">Enable</button>
-              </div>
-            </div>
+              <span class="setting-right">
+                <span id="adminStatusText" class="setting-val">Checking…</span>
+                <span id="enableSystemAccess" class="setting-action-btn hidden">Enable</span>
+              </span>
+            </button>
 
             <div class="setting-row">
               <span class="setting-name">
@@ -255,7 +246,7 @@
               </label>
             </div>
 
-            <div id="updatesRowItem" class="setting-row interactive-row" role="button" tabindex="0" title="Click to check for updates now">
+            <button id="updatesRowItem" class="setting-row interactive-row" title="Click to check for updates now">
               <span class="setting-name">
                 <svg class="row-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
@@ -266,14 +257,12 @@
                 <span>Updates</span>
               </span>
               <span id="updateVersionLabel" class="setting-val">Automatic</span>
-            </div>
+            </button>
           </div>
         </div>
       </section>
 
-      <!-- ================================================================= -->
       <!-- TAB 2: REMOTE PCS (Connect as Client)                             -->
-      <!-- ================================================================= -->
       <section id="clientHomeView" class="stack-sections hidden">
         <div class="section-block" style="--i: 0">
           <div class="section-head">
@@ -312,9 +301,7 @@
     </div>
   </div>
 
-  <!-- ===================================================================== -->
   <!-- ACTIVE REMOTE SESSION                                                -->
-  <!-- ===================================================================== -->
   <div id="sessionView" class="session-shell hidden">
     <header class="session-header">
       <div class="row-gap-sm">
@@ -334,7 +321,7 @@
       <div class="row-gap-sm">
         <select id="sessionQualitySelect" class="sh-select mac-only hidden" aria-label="Stream quality">
           <option value="crisp">Crisp</option>
-          <option value="balanced" selected>Balanced</option>
+          <option value="balanced">Balanced</option>
           <option value="low">Low Data</option>
         </select>
         <button id="sasBtn" class="soft-pill-btn sh-btn-sm">Ctrl+Alt+Del</button>
@@ -442,7 +429,7 @@
     <div class="soft-card sh-dialog">
       <div class="setting-name">Pair with PC</div>
       <p class="computer-sub mt-1">
-        Enter this 4-digit PIN in Orbit on <strong id="pairModalHostLabel">your PC</strong>:
+        Enter this 4-digit PIN in Orbit on <strong id="pairModalHostLabel">your PC</strong>.
       </p>
       <div id="pairModalPinDisplay" class="pin-hero">----</div>
       <div class="dialog-footer">

@@ -6,47 +6,20 @@ const { Readable, Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { execFile, spawn } = require('node:child_process');
 
-const REPO = 'aaronbiscotti/orbit-remote';
+const RELEASES = 'https://github.com/aaronbiscotti/orbit-remote/releases';
 
-function run(cmd, args, input = '') {
-  // Apps opened from Finder get a short PATH; add Homebrew's so the GitHub CLI is found.
-  const extra = process.platform === 'darwin' ? ['/opt/homebrew/bin', '/usr/local/bin'] : [];
-  const env = { ...process.env, PATH: [process.env.PATH, ...extra].join(path.delimiter), GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
-  return new Promise((resolve) => {
-    const child = execFile(cmd, args, { timeout: 15000, windowsHide: true, env }, (error, stdout) => resolve(error ? '' : String(stdout).trim()));
-    child.stdin?.end(input);
+async function download(path, timeout, signal) {
+  const deadline = AbortSignal.timeout(timeout);
+  const response = await fetch(RELEASES + '/' + path, {
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline
   });
-}
-
-// The repo is private, so use the GitHub login already on this computer: GitHub CLI first, then git's saved login.
-async function githubToken() {
-  const fromCli = await run('gh', ['auth', 'token']);
-  if (fromCli) return fromCli;
-  return /^password=(.+)$/m.exec(await run('git', ['credential', 'fill'], 'protocol=https\nhost=github.com\n\n'))?.[1] ?? '';
-}
-
-async function github(url, token, accept, timeoutMs, redirect = 'follow') {
-  const res = await fetch(url.startsWith('https://') ? url : `https://api.github.com${url}`, {
-    headers: { Accept: accept, Authorization: `Bearer ${token}`, 'User-Agent': 'Orbit-updater', 'X-GitHub-Api-Version': '2022-11-28' },
-    redirect,
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (res.ok || (redirect === 'manual' && res.status >= 300 && res.status < 400)) return res;
-  throw Object.assign(new Error(`GitHub answered ${res.status}`), { status: res.status });
-}
-
-async function assetResponse(asset, token, timeoutMs) {
-  const res = await github(asset.url, token, 'application/octet-stream', timeoutMs, 'manual');
-  if (res.status < 300 || res.status >= 400) return res;
-  // The bytes live on a signed storage URL; the GitHub token must not be sent there.
-  const stored = await fetch(res.headers.get('location'), { signal: AbortSignal.timeout(timeoutMs) });
-  if (!stored.ok) throw new Error(`the download failed (${stored.status})`);
-  return stored;
+  if (!response.ok) throw new Error('The update request failed (' + response.status + ').');
+  return response;
 }
 
 // The file for this computer, if the release is newer than the running build.
 function pickTarget(manifest, build, platform) {
-  if (!(Number(manifest.run) > Number(build.run))) return null;
+  if (!Number.isSafeInteger(manifest.run) || manifest.run <= build.run) return null;
   const target = platform === 'darwin' ? manifest.mac : platform === 'win32' ? manifest.win : null;
   return target && /^[\w.-]+$/.test(target.name) && /^[0-9a-f]{64}$/i.test(target.sha256) ? target : null;
 }
@@ -59,25 +32,23 @@ async function saveWithFingerprint(res, file) {
 }
 
 // Returns { run, file } for a downloaded, verified newer build, or null when this build is current.
-async function downloadNewerBuild({ build, platform, token, dir }) {
-  const latest = await github(`/repos/${REPO}/releases/latest`, token, 'application/vnd.github+json', 30000)
-    .catch((error) => { if (error.status === 404) return null; throw error; }); // no release published yet
-  if (!latest) return null;
-  const release = await latest.json();
-  const manifestAsset = release.assets?.find((a) => a.name === 'update.json');
-  if (!manifestAsset) return null;
-  const manifest = await (await assetResponse(manifestAsset, token, 30000)).json();
+async function downloadNewerBuild({ build, platform, dir, signal }) {
+  // Pin the asset to the manifest's release even if another build publishes mid-download.
+  const manifest = await (await download('latest/download/update.json', 30000, signal)).json();
   const target = pickTarget(manifest, build, platform);
-  const asset = target && release.assets.find((a) => a.name === target.name);
-  if (!asset) return null;
+  if (!target) return null;
+  const response = await download('download/build-' + manifest.run + '/' + target.name, 600000, signal);
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, target.name);
-  const sha = await saveWithFingerprint(await assetResponse(asset, token, 600000), file);
-  if (sha !== target.sha256.toLowerCase()) {
-    fs.rmSync(file, { force: true });
-    throw new Error('the download did not match its fingerprint');
+  const partial = file + '.part';
+  try {
+    const sha = await saveWithFingerprint(response, partial);
+    if (sha !== target.sha256.toLowerCase()) throw new Error('the download did not match its fingerprint');
+    fs.renameSync(partial, file);
+  } finally {
+    fs.rmSync(partial, { force: true });
   }
-  return { run: Number(manifest.run), file };
+  return { run: manifest.run, file };
 }
 
 // Swap the whole app: unpack beside the current one, then two renames on the same disk.
@@ -110,4 +81,4 @@ function installWindows(installer) {
   spawn(installer, ['/S', '--updated', '--force-run'], { detached: true, stdio: 'ignore' }).unref();
 }
 
-module.exports = { githubToken, downloadNewerBuild, pickTarget, installMac, installWindows, removeOldBundle };
+module.exports = { downloadNewerBuild, pickTarget, installMac, installWindows, removeOldBundle };

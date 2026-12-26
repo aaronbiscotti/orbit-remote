@@ -1,6 +1,7 @@
 using Orbit.Core;
 using System;
 using System.IO;
+using System.ComponentModel;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,10 +13,9 @@ public static class Program
 {
     public static void Main(string[] args)
     {
-        var exePath = Environment.ProcessPath ?? AppContext.BaseDirectory;
         if (args.Any(a => string.Equals(a, "--service", StringComparison.OrdinalIgnoreCase)))
         {
-            NativeWindowsService.Run(ct => RunSystemServiceLoopAsync(exePath, ct));
+            NativeWindowsService.Run(RunSystemServiceLoopAsync);
             return;
         }
         // Orbit starts the agent as Orbit.Host.exe "<config>"; the service starts it with --session-agent "<config>".
@@ -45,41 +45,30 @@ public static class Program
     private static async Task RunSessionAgentAsync(string configRoot)
     {
         SecureDesktopManager.ConfigureTakeoverPolicies();
-        await using var server = new TakeoverServer(configRoot, TakeoverServer.DefaultAdminPort, TakeoverServer.DefaultTakeoverPort);
+        await using var server = new TakeoverServer(configRoot);
         server.Start();
         await Task.Delay(Timeout.Infinite);
     }
 
-    private static async Task RunSystemServiceLoopAsync(string serviceExePath, CancellationToken ct)
+    private static async Task RunSystemServiceLoopAsync(CancellationToken ct)
     {
-        SecureDesktopManager.ConfigureTakeoverPolicies();
-        var engineDir = Path.GetDirectoryName(serviceExePath) ?? AppContext.BaseDirectory;
-        // The same program runs as the agent (any start without --service), so there is no renamed copy.
-        var agentExe = serviceExePath;
+        var agentExe = Environment.ProcessPath ?? throw new InvalidOperationException("Missing service executable path.");
+        var engineDir = AppContext.BaseDirectory;
         var configFile = Path.Combine(engineDir, "config", "sunshine.conf");
 
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                var running = WindowsHostProcess.Find(agentExe).Where(p => p.Id != Environment.ProcessId).ToList();
-                if (running.Count == 0)
-                {
-                    try
-                    {
-                        _ = SecureDesktopManager.SpawnSystemAgentInConsoleSession(
-                            agentExe,
-                            $"--session-agent \"{configFile}\"",
-                            engineDir);
-                    }
-                    catch
-                    {
-                        // Fallback if no console session is attached yet
-                    }
-                }
+                if (!WindowsHostProcess.FindIds(agentExe).Any(id => id != Environment.ProcessId))
+                    SecureDesktopManager.SpawnSystemAgentInConsoleSession(agentExe, $"--session-agent \"{configFile}\"", engineDir);
             }
-            catch { }
+            catch (Win32Exception)
+            {
+                // A missing console during sign-in can temporarily prevent agent startup.
+            }
 
+            // Recover from sign-in or an agent exit without spinning while the console is unavailable.
             try { await Task.Delay(3000, ct); }
             catch (OperationCanceledException) { break; }
         }

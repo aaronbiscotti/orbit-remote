@@ -2,7 +2,7 @@
 const fs = require('fs');
 const https = require('https');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const childProcess = require('node:child_process');
 const { EventEmitter } = require('events');
 const { chooseRoute, checkVideoRoute, failureMessage } = require('./video-route');
 const { reachable } = require('./native-video-session');
@@ -47,14 +47,15 @@ class VideoSession extends EventEmitter {
   this.prepared=null;
   const p=this.profile;
   const key=crypto.randomBytes(16),iv=Buffer.alloc(16);crypto.randomBytes(4).copy(iv);
-  const width=p.width||1920,height=p.height||1080,fps=p.fps||120;
-  const bitrate=Math.max(5000,Math.min(60000,p.bitrate||15000));
+  const {width,height,fps,bitrate}=p;
   const active=Number(xml(info,'currentgame'));
   const response=await this.send(host,httpsPort,identity,p.serverCertificate,active?'resume':'launch',{
    appid:String(p.appId),mode:`${width}x${height}x${fps}`,additionalStates:'1',sops:'0',rikey:key.toString('hex'),rikeyid:String(iv.readInt32BE()),localAudioPlayMode:'1',surroundAudioInfo:'196610',remoteControllersBitmap:'0',gcmap:'0',gcpersist:'0',corever:'1'});
   const url=xml(response,'sessionUrl0');if(!url)throw new Error('Sunshine did not return a video session.');
   if(this.closed)return;
-  const child=this.child=spawn(this.helper,[],{stdio:['pipe','pipe','pipe']});
+  const lines=[host,xml(info,'appversion'),xml(info,'GfeVersion'),url,key.toString('hex'),iv.toString('hex'),`${width} ${height} ${fps} ${bitrate} ${Number(xml(info,'ServerCodecModeSupport'))||1} ${p.codec==='hevc'?256:1}`];
+  if(lines.some(x=>/[\r\n]/.test(x)))throw new Error('Invalid video session response');
+  const child=this.child=childProcess.spawn(this.helper,[],{stdio:['pipe','pipe','pipe']});
   this.exited = new Promise(resolve => child.once('close', resolve));
   child.on('error',err=>this.emit('failure',err.message));
   child.on('exit',code=>{clearInterval(this.timer);if(!this.closed)this.emit('failure',`Video engine stopped (${code}). Reconnect to try again.`);});
@@ -64,11 +65,9 @@ class VideoSession extends EventEmitter {
    stderr+=chunk;let n;while((n=stderr.indexOf('\n'))>=0){const line=stderr.slice(0,n);stderr=stderr.slice(n+1);if(line.startsWith('{')){try{const msg=JSON.parse(line);this.emit('status',msg);if(msg.type==='terminated'||msg.type==='error'){this.emit('failure',failureMessage(msg));this.stop();}}catch{}}}
    if(stderr.length>8192)stderr='';
   });
-  const lines=[host,xml(info,'appversion'),xml(info,'GfeVersion'),url,key.toString('hex'),iv.toString('hex'),`${width} ${height} ${fps} ${bitrate} ${Number(xml(info,'ServerCodecModeSupport'))||1} ${p.codec==='hevc'?256:1}`];
-  if(lines.some(x=>/[\r\n]/.test(x)))throw new Error('Invalid video session response');
   child.stdin.write(lines.join('\n')+'\n');
   this.timer=setInterval(()=>this.command('T'),1000);
-  return {width,height,fps,bitrate,host,alternate,codec:p.codec==='hevc'?'HEVC':'H.264'};
+  return {width,height,fps,bitrate,alternate,codec:p.codec==='hevc'?'HEVC':'H.264'};
  }
  consume(chunk){
   const b=this.header;
@@ -109,11 +108,9 @@ class VideoSession extends EventEmitter {
  requestKey(){if(!this.lastKeyRequest||Date.now()-this.lastKeyRequest>200){this.command('I');this.lastKeyRequest=Date.now();}}
  ack(id){this.pending.delete(id);if(this.waitingKey)this.requestKey();}
  discardPending(){this.pending.clear();this.waitingKey=false;}
- selectMonitor(index){
-  const mapped = this.profile.monitorMap?.[String(index)];
-  if(!Number.isInteger(mapped)||mapped<0||mapped>11)throw new Error('GPU capture is not configured for this display.');
+ selectMonitor(output){
   // Sunshine consumes Ctrl+Alt+Shift+Fn to switch its capture output.
-  for(const line of ['K 16 1 1','K 17 1 3','K 18 1 7',`K ${112+mapped} 1 7`,`K ${112+mapped} 0 7`,'K 18 0 3','K 17 0 1','K 16 0 0'])this.command(line);
+  for(const line of ['K 16 1 1','K 17 1 3','K 18 1 7',`K ${112+output} 1 7`,`K ${112+output} 0 7`,'K 18 0 3','K 17 0 1','K 16 0 0'])this.command(line);
  }
  command(line){if(this.child&&!this.closed&&this.child.stdin.writable)this.child.stdin.write(line+'\n');}
  input(p){
@@ -136,4 +133,4 @@ class VideoSession extends EventEmitter {
   try{await this.exited;}finally{clearTimeout(timer);}
  }
 }
-module.exports={VideoSession,xml,request};
+module.exports={VideoSession,xml};

@@ -11,13 +11,13 @@ const local = createRequire(path.join(source, 'main.js'));
 const read = name => fs.readFileSync(path.join(source, name), 'utf8');
 
 // Exercise the actual preload, IPC handlers and player with in-memory storage and no real sockets.
-function client(config = {}, confirmation = 1, platform = 'darwin', hostApi) {
+function client(config = {}, confirmation = 1, platform = 'darwin', hostApi, updater) {
   const handlers = new Map(), calls = [], probes = [];
-  let store = JSON.stringify(config), api;
+  let store = JSON.stringify(config), api, writes = 0;
   const files = new Map();
   const electron = {
     dialog: { showMessageBox: async () => ({ response: confirmation }) },
-    app: { requestSingleInstanceLock: () => true, setAppUserModelId() {}, on() {}, whenReady: () => ({ then() {} }), getPath: () => 'test' },
+    app: { isPackaged: Boolean(updater), requestSingleInstanceLock: () => true, setAppUserModelId() {}, on() {}, whenReady: () => ({ then() {} }), getPath: () => 'test' },
     globalShortcut: { register: () => true, unregister() {} },
     ipcMain: { handle: (name, fn) => handlers.set(name, fn), on: (name, fn) => handlers.set(name, fn) },
     ipcRenderer: { invoke: async (name, data) => handlers.get(name)({}, data), send: (name, data) => handlers.get(name)({}, data) },
@@ -27,17 +27,30 @@ function client(config = {}, confirmation = 1, platform = 'darwin', hostApi) {
     existsSync: () => true,
     readFileSync: name => name.endsWith('orbit-client.json') ? store : read(path.basename(name)),
     mkdirSync() {},
+    renameSync(from, to) {
+      assert.ok(to.endsWith('orbit-client.json'));
+      store = files.get(from);
+      files.delete(from);
+      writes++;
+    },
     writeFileSync(name, value, options) {
-      if (name.endsWith('orbit-client.json')) { store = value; return; }
+      if (name.endsWith('orbit-client.json')) { store = value; writes++; return; }
       if (files.has(name) && options?.flag === 'wx') throw Object.assign(new Error('File exists'), {code:'EEXIST'});
       files.set(name, value);
     }
   };
   const mocks = {
-    electron, fs: disk, 'node:fs': disk,
+    './updater': updater || {}, electron, fs: disk, 'node:fs': disk,
     os: { homedir: () => 'mock', networkInterfaces: () => ({}), hostname: () => 'mock' },
     tls: { connect() {
-      const sock = Object.assign(new EventEmitter(), { destroy() {} });
+      const sock = Object.assign(new EventEmitter(), {
+        destroy(error) {
+          if (this.destroyed) return;
+          this.destroyed = true;
+          if (error) this.emit('error', error);
+          this.emit('close');
+        }
+      });
       probes.push(sock);
       return sock;
     } },
@@ -56,7 +69,7 @@ function client(config = {}, confirmation = 1, platform = 'darwin', hostApi) {
     const module = { exports: {} };
     vm.runInNewContext(read(name) + suffix, {
       module, hostApi, require: id => mocks[id] || local(id), __dirname: source,
-      process: { platform, argv: [] }, Buffer, console, setTimeout: () => {}, clearTimeout
+      process: { platform, argv: [] }, Buffer, console, AbortController, setTimeout: () => {}, clearTimeout
     }, { filename: name });
     return module.exports;
   }
@@ -70,7 +83,7 @@ function client(config = {}, confirmation = 1, platform = 'darwin', hostApi) {
     registerIpcHandlers();
   `);
   load('preload.js');
-  return { api, calls, files, probes, saved: () => JSON.parse(store) };
+  return { api, calls, disk, dialog: electron.dialog, files, probes, writes: () => writes, saved: () => JSON.parse(store) };
 }
 
 const pc = { address: 'example.test', monitors: [{ Index: 0 }], video: { host: 'example.test', fps: 120 } };
@@ -84,18 +97,24 @@ test('offline control permits a video attempt only for paired GPU Macs with cach
     ['darwin', { ...paired, monitors: [] }, false],
     ['win32', paired, false]
   ]) {
-    const { api, probes, saved } = client({ computers: [entry] }, 1, platform);
+    const { api, probes, saved, writes } = client({ computers: [entry] }, 1, platform);
+    const [cached] = (await api.getAppInfo()).clientConfig.computers;
+    assert.equal(cached.online, null, 'last run cannot prove current availability');
+    assert.equal(cached.canTryVideo, allowed);
+    assert.deepEqual(Object.keys(cached).sort(), ['address', 'canTryVideo', 'name', 'online', 'paired']);
+    const initialWrites = writes();
     const listing = api.listPcs();
-    probes[0].emit('timeout');
+    if (allowed) {
+      const session = await api.connectToPc(cached.address);
+      assert.equal(session.videoAvailable, true);
+      assert.equal(probes.length, 1, 'launch did not wait for or repeat pending control discovery');
+    }
+    probes[0].emit('close');
     const [result] = await listing;
     assert.equal(result.online, false);
     assert.equal(result.canTryVideo, allowed);
     assert.equal(saved().computers[0].canTryVideo, undefined);
-    if (allowed) {
-      const session = await api.connectToPc(result.address);
-      assert.equal(session.videoAvailable, true);
-      assert.equal(probes.length, 1, 'no second control connection');
-    }
+    assert.equal(writes(), initialWrites, 'temporary reachability does not change saved profiles');
   }
 });
 
@@ -119,7 +138,7 @@ test('control sessions never request desktop images or send desktop input', asyn
   const { writeProtocolFrame } = local('./protocol');
   for (const [platform, video] of [['darwin', pc.video], ['darwin', null], ['win32', pc.video]]) {
     const entry = { ...pc, address: 'example.test:49000', paired: true, video, monitors: [] };
-    const { api, probes, saved, calls } = client({ computers: [entry] }, 1, platform);
+    const { api, probes, saved, calls, disk, dialog } = client({ computers: [entry] }, 1, platform);
     const pending = api.connectToPc(entry.address);
     await new Promise(setImmediate);
     const socket = probes[0], sent = [];
@@ -139,6 +158,9 @@ test('control sessions never request desktop images or send desktop input', asyn
     assert.deepEqual(sent.map(p => p.type), ['auth']);
     if (videoAvailable) continue;
 
+    dialog.showOpenDialog = async () => ({ filePaths: ['large.bin'] });
+    disk.promises = { stat: async () => ({ size: 32 * 1024 * 1024 + 1 }), readFile: assert.fail };
+    await assert.rejects(api.uploadFileDialog('C:/'), /32 MiB/);
     for (const type of ['mouse', 'key', 'text', 'display_config', 'frame_ack', 'proc_list', 'sas']) {
       await api.send({ type });
     }
@@ -155,6 +177,21 @@ test('control sessions never request desktop images or send desktop input', asyn
   }
 });
 
+test('a failed display-cache write leaves the old PC intact and releases the connection queue', async () => {
+  const entry = { ...pc, paired: true, monitors: [] };
+  const { api, disk, probes, saved } = client({ computers: [entry] });
+  const pending = api.connectToPc(entry.address);
+  await new Promise(setImmediate);
+  disk.renameSync = () => { throw new Error('Storage unavailable'); };
+  const socket = probes[0];
+  local('./protocol').writeProtocolFrame({ write: bytes => socket.emit('data', bytes) },
+    { type: 'auth_ok', monitors: pc.monitors });
+  // The fake socket closes synchronously. A swallowed error would leave this pending.
+  await assert.rejects(Promise.race([pending, new Promise(setImmediate)]), /Storage unavailable/);
+  assert.deepEqual(saved().computers[0].monitors, []);
+  assert.equal((await api.disconnectSession()).ok, true);
+});
+
 test('Mac launch settings survive reopening, and lower quality cannot inherit the Crisp bitrate', async () => {
   const session = client({ qualityMode: 'smooth', computers: [pc] });
   const { api } = session;
@@ -164,7 +201,7 @@ test('Mac launch settings survive reopening, and lower quality cannot inherit th
   await assert.rejects(api.setStreamSettings({qualityMode: 'unknown'}), /Unknown quality/);
   const reopened = client(session.saved());
   await reopened.api.connectToPc(pc.address);
-  const { requested } = await reopened.api.startVideo({quality: 'balanced'});
+  const { requested } = await reopened.api.startVideo({});
   assert.equal(requested.resolution, '2560x1440');
   assert.equal(requested.fps, 60);
   assert.equal(requested.kbps, 12000);
@@ -198,11 +235,27 @@ test('slow PC discovery cannot replace changed preferences or restore a removed 
   const pending = api.listPcs();
   await api.setStreamSettings({qualityMode: 'low', macStream: {streamSize: '1440p120'}});
   await api.removePc(pc.address);
-  probes[0].emit('timeout');
-  await pending;
+  probes[0].emit('close');
+  assert.equal((await pending).length, 0);
   assert.equal(saved().qualityMode, 'low');
   assert.equal(saved().macStream.streamSize, '1440p120');
   assert.equal(saved().computers.length, 0);
+});
+
+test('connecting cancels an in-flight updater and prevents another download during play', async () => {
+  let checks = 0, signal;
+  const updater = { downloadNewerBuild(options) {
+    if (++checks > 1) return null;
+    signal = options.signal;
+    return new Promise(resolve => signal.addEventListener('abort', () => resolve(null)));
+  } };
+  const { api } = client({ computers: [pc] }, 1, 'darwin', undefined, updater);
+  const update = api.checkForUpdates();
+  await api.connectToPc(pc.address);
+  assert.equal(signal.aborted, true);
+  await update;
+  assert.match((await api.checkForUpdates()).message, /Disconnect/);
+  assert.equal(checks, 1);
 });
 
 test('double Open and preference edits preserve the current stream until the player exits', async () => {

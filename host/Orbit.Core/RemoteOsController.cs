@@ -6,9 +6,9 @@ using System.Windows.Forms;
 namespace Orbit.Core;
 
 public sealed record CommandOutput(int ExitCode, string Stdout, string Stderr, string WorkingDirectory);
-public sealed record FileEntryItem(string Name, string Path, bool IsDirectory, long Size, string Modified);
+public sealed record FileEntryItem(string Name, string Path, bool IsDirectory, long Size);
 public sealed record DirectoryListing(string CurrentPath, string ParentPath, IReadOnlyList<FileEntryItem> Entries, string? Error = null);
-public sealed record ProcessEntryItem(int Id, string Name, double MemoryMb, bool Elevated, string WindowTitle);
+public sealed record ProcessEntryItem(int Id, string Name, double MemoryMb, string WindowTitle);
 
 public static class RemoteOsController
 {
@@ -20,19 +20,20 @@ public static class RemoteOsController
         if (string.IsNullOrWhiteSpace(cwd) || !Directory.Exists(cwd))
             cwd = Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
 
-        ProcessStartInfo psi;
-        if (string.Equals(shell, "cmd", StringComparison.OrdinalIgnoreCase))
+        var useCmd = string.Equals(shell, "cmd", StringComparison.OrdinalIgnoreCase);
+        var psi = new ProcessStartInfo
         {
-            psi = new ProcessStartInfo("cmd.exe")
-            {
-                WorkingDirectory = cwd,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8
-            };
+            WorkingDirectory = cwd,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+        if (useCmd)
+        {
+            psi.FileName = "cmd.exe";
             psi.ArgumentList.Add("/c");
             psi.ArgumentList.Add(command);
         }
@@ -42,17 +43,8 @@ public static class RemoteOsController
             if (!File.Exists(psExe)) psExe = "powershell.exe";
             var wrapped = $"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Set-Location -LiteralPath '{cwd.Replace("'", "''")}'; {command}; Write-Output \"`n__ORBIT_CWD__=$((Get-Location).Path)\"";
             var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(wrapped));
-            psi = new ProcessStartInfo(psExe)
-            {
-                WorkingDirectory = cwd,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8,
-                Arguments = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand {encoded}"
-            };
+            psi.FileName = psExe;
+            psi.Arguments = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand {encoded}";
         }
 
         try
@@ -79,7 +71,7 @@ public static class RemoteOsController
 
             var marker = "\n__ORBIT_CWD__=";
             var idx = stdout.LastIndexOf(marker, StringComparison.Ordinal);
-            if (idx >= 0)
+            if (!useCmd && idx >= 0)
             {
                 var after = stdout[(idx + marker.Length)..].Trim();
                 if (Directory.Exists(after)) cwd = after;
@@ -96,7 +88,7 @@ public static class RemoteOsController
 
     private static async Task<string> SafeAwait(Task<string> task)
     {
-        try { return await task; } catch { return ""; }
+        try { return await task; } catch (OperationCanceledException) { return ""; }
     }
 
     public static DirectoryListing ListDirectory(string? requestedPath)
@@ -111,8 +103,7 @@ public static class RemoteOsController
                         $"{d.Name.TrimEnd('\\')} ({ (string.IsNullOrWhiteSpace(d.VolumeLabel) ? d.DriveType.ToString() : d.VolumeLabel) })",
                         d.RootDirectory.FullName,
                         true,
-                        d.TotalSize,
-                        $"{d.AvailableFreeSpace / (1024 * 1024 * 1024)} GB free"))
+                        d.TotalSize))
                     .ToArray();
                 return new DirectoryListing("", "", drives);
             }
@@ -124,22 +115,17 @@ public static class RemoteOsController
             var info = new DirectoryInfo(full);
             var items = new List<FileEntryItem>();
 
-            foreach (var dir in info.EnumerateDirectories().OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase))
+            foreach (var entry in info.EnumerateFileSystemInfos()
+                .OrderBy(item => item is FileInfo)
+                .ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase))
             {
                 try
                 {
-                    items.Add(new FileEntryItem(dir.Name, dir.FullName, true, 0, dir.LastWriteTime.ToString("yyyy-MM-dd HH:mm")));
+                    items.Add(new FileEntryItem(entry.Name, entry.FullName, entry is DirectoryInfo,
+                        entry is FileInfo file ? file.Length : 0));
                 }
-                catch { }
-            }
-
-            foreach (var file in info.EnumerateFiles().OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase))
-            {
-                try
-                {
-                    items.Add(new FileEntryItem(file.Name, file.FullName, false, file.Length, file.LastWriteTime.ToString("yyyy-MM-dd HH:mm")));
-                }
-                catch { }
+                catch (IOException) { } // An entry can disappear between enumeration and reading its size.
+                catch (UnauthorizedAccessException) { }
             }
 
             var parent = info.Parent?.FullName ?? "drives";
@@ -151,31 +137,32 @@ public static class RemoteOsController
         }
     }
 
-    public static byte[] ReadFileBytes(string path, int maxBytes = 24 * 1024 * 1024)
+    public static byte[] ReadFileBytes(string path)
     {
-        var full = Path.GetFullPath(path);
-        var info = new FileInfo(full);
-        if (!info.Exists) throw new FileNotFoundException("File not found on PC.", full);
-        if (info.Length > maxBytes) throw new InvalidOperationException($"File exceeds {maxBytes / (1024 * 1024)} MB transfer limit.");
-        return File.ReadAllBytes(full);
+        // Check the open file so the bytes sent cannot outgrow the receiver's frame budget.
+        using var file = File.OpenRead(path);
+        if (file.Length > TakeoverFraming.MaxBinaryBytes)
+            throw new InvalidOperationException($"File exceeds {TakeoverFraming.MaxBinaryBytes / (1024 * 1024)} MiB transfer limit.");
+        var bytes = new byte[(int)file.Length];
+        file.ReadExactly(bytes);
+        return bytes;
     }
 
-    public static void WriteFileBytes(string path, byte[] content)
+    // Place the complete file in one rename. Only the host's own state can replace a previous version.
+    internal static void WriteFileBytes(string path, byte[] content, bool overwrite)
     {
         var full = Path.GetFullPath(path);
-        var dir = Path.GetDirectoryName(full);
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        File.WriteAllBytes(full, content);
+        var dir = Path.GetDirectoryName(full) ?? throw new IOException("Choose a destination file.");
+        var temp = Path.Combine(dir, Path.GetRandomFileName());
+        try
+        {
+            File.WriteAllBytes(temp, content);
+            File.Move(temp, full, overwrite);
+        }
+        finally { File.Delete(temp); }
     }
 
-    public static void DeletePath(string path)
-    {
-        var full = Path.GetFullPath(path);
-        if (Directory.Exists(full)) Directory.Delete(full, recursive: true);
-        else if (File.Exists(full)) File.Delete(full);
-    }
-
-    public static IReadOnlyList<ProcessEntryItem> ListProcesses(int limit = 80)
+    public static IReadOnlyList<ProcessEntryItem> ListProcesses()
     {
         var list = new List<ProcessEntryItem>();
         foreach (var proc in Process.GetProcesses())
@@ -187,21 +174,21 @@ public static class RemoteOsController
                     var memMb = Math.Round(proc.WorkingSet64 / (1024.0 * 1024.0), 1);
                     var title = "";
                     try { title = proc.MainWindowTitle ?? ""; } catch { }
-                    var elevated = QueryProcessElevation(proc.Id) ?? false;
-                    list.Add(new ProcessEntryItem(proc.Id, proc.ProcessName, memMb, elevated, title));
+                    list.Add(new ProcessEntryItem(proc.Id, proc.ProcessName, memMb, title));
                 }
                 catch { }
             }
         }
-        return list.OrderByDescending(p => p.MemoryMb).Take(limit).ToArray();
+        return list.OrderByDescending(p => p.MemoryMb).ToArray();
     }
 
-    public static bool KillProcess(int pid)
+    public static async Task<bool> KillProcessAsync(int pid, CancellationToken ct)
     {
         try
         {
             using var proc = Process.GetProcessById(pid);
             proc.Kill(entireProcessTree: true);
+            await proc.WaitForExitAsync(ct);
             return true;
         }
         catch { return false; }
@@ -214,35 +201,12 @@ public static class RemoteOsController
         {
             case "lock":
                 return LockWorkStation();
-            case "sas":
-            case "ctrl_alt_del":
-                return SecureDesktopManager.SendSecureAttentionSequence();
-            case "sleep":
-                return Application.SetSuspendState(PowerState.Suspend, force: false, disableWakeEvent: false);
             case "restart":
                 using (Process.Start(new ProcessStartInfo("shutdown.exe", "/r /t 3") { CreateNoWindow = true, UseShellExecute = false }))
                     return true;
             default:
                 return false;
         }
-    }
-
-    public static string GetClipboardText()
-    {
-        if (!OperatingSystem.IsWindows()) return "";
-        var result = "";
-        var thread = new Thread(() =>
-        {
-            try
-            {
-                if (Clipboard.ContainsText()) result = Clipboard.GetText();
-            }
-            catch { }
-        });
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        thread.Join(1500);
-        return result;
     }
 
     public static void SetClipboardText(string text)
@@ -257,34 +221,6 @@ public static class RemoteOsController
         thread.Join(1500);
     }
 
-    private static bool? QueryProcessElevation(int pid)
-    {
-        var handle = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
-        if (handle == IntPtr.Zero) return null;
-        try
-        {
-            if (!OpenProcessToken(handle, 0x0008 /* TOKEN_QUERY */, out var token)) return null;
-            try
-            {
-                return GetTokenInformation(token, 20 /* TokenElevation */, out var value, sizeof(int), out _) ? value != 0 : null;
-            }
-            finally { _ = CloseHandle(token); }
-        }
-        finally { _ = CloseHandle(handle); }
-    }
-
-    [DllImport("user32.dll", SetLastError = true)]
+    [DllImport("user32.dll")]
     private static extern bool LockWorkStation();
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr OpenProcess(uint access, bool inherit, int id);
-
-    [DllImport("advapi32.dll", SetLastError = true)]
-    private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
-
-    [DllImport("advapi32.dll", SetLastError = true)]
-    private static extern bool GetTokenInformation(IntPtr token, int kind, out int value, int size, out int needed);
-
-    [DllImport("kernel32.dll")]
-    private static extern bool CloseHandle(IntPtr handle);
 }

@@ -76,23 +76,14 @@ public static class TakeoverFraming
             return (null, Array.Empty<byte>());
 
         var binBytes = binLen > 0 ? new byte[binLen] : Array.Empty<byte>();
-        if (binLen > 0 && !await ReadExactAsync(stream, binBytes.AsMemory(0, binLen), ct))
+        if (binLen > 0 && !await ReadExactAsync(stream, binBytes, ct))
             return (null, Array.Empty<byte>());
 
         return (JsonDocument.Parse(jsonBytes), binBytes);
     }
 
-    private static async Task<bool> ReadExactAsync(Stream stream, Memory<byte> buffer, CancellationToken ct)
-    {
-        var offset = 0;
-        while (offset < buffer.Length)
-        {
-            var read = await stream.ReadAsync(buffer.Slice(offset, buffer.Length - offset), ct);
-            if (read == 0) return false;
-            offset += read;
-        }
-        return true;
-    }
+    internal static async Task<bool> ReadExactAsync(Stream stream, Memory<byte> buffer, CancellationToken ct) =>
+        await stream.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, cancellationToken: ct) == buffer.Length;
 
     public static string ComputePairingCommitment(string pin, string certSha256Hex, string clientId, string tokenHashHex)
     {
@@ -122,7 +113,7 @@ public sealed class TakeoverServer : IAsyncDisposable
     private readonly string certSha256Hex;
     private readonly object stateLock = new();
     private readonly ConcurrentDictionary<string, PendingPairingSession> pendingPairings = new();
-    private readonly ConcurrentDictionary<string, ConnectedClientSession> activeSessions = new();
+    private readonly ConcurrentDictionary<CancellationTokenSource, string> activeSessions = new();
     private readonly CancellationTokenSource cts = new();
 
     private TcpListener? adminListener;
@@ -145,14 +136,6 @@ public sealed class TakeoverServer : IAsyncDisposable
         public TaskCompletionSource<bool> ApprovalTcs { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private sealed class ConnectedClientSession
-    {
-        public required string SessionId { get; init; }
-        public required string ClientId { get; init; }
-        public required string ClientName { get; init; }
-        public required CancellationTokenSource SessionCts { get; init; }
-    }
-
     public TakeoverServer(string configRoot, int adminPort = DefaultAdminPort, int takeoverPort = DefaultTakeoverPort)
     {
         Directory.CreateDirectory(configRoot);
@@ -168,7 +151,7 @@ public sealed class TakeoverServer : IAsyncDisposable
         AdminPort = adminPort;
         TakeoverPort = takeoverPort;
 
-        EnsureStateFileInitialized();
+        if (!File.Exists(stateFilePath)) SaveStateUnsafe(new HostPersistedState());
     }
 
     public void Start()
@@ -242,87 +225,27 @@ public sealed class TakeoverServer : IAsyncDisposable
         }
     }
 
-    private void EnsureStateFileInitialized()
+    // Electron writes the same camel-case schema when initializing this PC.
+    private static readonly JsonSerializerOptions StateJson = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+
+    private HostPersistedState LoadStateUnsafe() =>
+        JsonSerializer.Deserialize<HostPersistedState>(File.ReadAllText(stateFilePath), StateJson)
+            ?? throw new InvalidDataException("Orbit could not read its pairing state.");
+
+    private void SaveStateUnsafe(HostPersistedState state) =>
+        RemoteOsController.WriteFileBytes(stateFilePath, JsonSerializer.SerializeToUtf8Bytes(state, StateJson), overwrite: true);
+
+    private static bool VerifyAdminCredentials(HostPersistedState state, string username, string password)
     {
-        lock (stateLock)
-        {
-            if (!File.Exists(stateFilePath))
-            {
-                SaveStateUnsafe(new HostPersistedState());
-            }
-        }
-    }
+        if (string.IsNullOrWhiteSpace(state.Username) || string.IsNullOrWhiteSpace(state.PasswordHashHex))
+            return false;
+        if (!string.Equals(state.Username, username, StringComparison.Ordinal))
+            return false;
 
-    private HostPersistedState LoadStateUnsafe()
-    {
-        if (!File.Exists(stateFilePath)) return new HostPersistedState();
-        try
-        {
-            var raw = File.ReadAllText(stateFilePath);
-            var node = JsonNode.Parse(raw) as JsonObject;
-            if (node == null) return new HostPersistedState();
-
-            var state = new HostPersistedState
-            {
-                Username = node["username"]?.GetValue<string>() ?? "",
-                PasswordSaltHex = node["passwordSaltHex"]?.GetValue<string>() ?? "",
-                PasswordHashHex = node["passwordHashHex"]?.GetValue<string>() ?? ""
-            };
-
-            if (node["clients"] is JsonArray arr)
-            {
-                foreach (var item in arr.OfType<JsonObject>())
-                {
-                    state.Clients.Add(new PairedDeviceRecord
-                    {
-                        Uuid = item["uuid"]?.GetValue<string>() ?? "",
-                        Name = item["name"]?.GetValue<string>() ?? "",
-                        TokenHashHex = item["tokenHashHex"]?.GetValue<string>() ?? "",
-                        PairedAtUtc = item["pairedAtUtc"]?.GetValue<string>() ?? ""
-                    });
-                }
-            }
-            return state;
-        }
-        catch
-        {
-            return new HostPersistedState();
-        }
-    }
-
-    private void SaveStateUnsafe(HostPersistedState state)
-    {
-        var root = new JsonObject
-        {
-            ["username"] = state.Username,
-            ["passwordSaltHex"] = state.PasswordSaltHex,
-            ["passwordHashHex"] = state.PasswordHashHex,
-            ["clients"] = new JsonArray(state.Clients.Select(c => (JsonNode)new JsonObject
-            {
-                ["uuid"] = c.Uuid,
-                ["name"] = c.Name,
-                ["tokenHashHex"] = c.TokenHashHex,
-                ["pairedAtUtc"] = c.PairedAtUtc
-            }).ToArray())
-        };
-        File.WriteAllText(stateFilePath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-    }
-
-    private bool VerifyAdminCredentials(string username, string password)
-    {
-        lock (stateLock)
-        {
-            var state = LoadStateUnsafe();
-            if (string.IsNullOrWhiteSpace(state.Username) || string.IsNullOrWhiteSpace(state.PasswordHashHex))
-                return false;
-            if (!string.Equals(state.Username, username, StringComparison.Ordinal))
-                return false;
-
-            var salt = Convert.FromHexString(state.PasswordSaltHex);
-            var expected = Convert.FromHexString(state.PasswordHashHex);
-            var actual = Rfc2898DeriveBytes.Pbkdf2(password, salt, 100_000, HashAlgorithmName.SHA256, 32);
-            return CryptographicOperations.FixedTimeEquals(expected, actual);
-        }
+        var salt = Convert.FromHexString(state.PasswordSaltHex);
+        var expected = Convert.FromHexString(state.PasswordHashHex);
+        var actual = Rfc2898DeriveBytes.Pbkdf2(password, salt, 100_000, HashAlgorithmName.SHA256, 32);
+        return CryptographicOperations.FixedTimeEquals(expected, actual);
     }
 
     private async Task AcceptLoopAsync(TcpListener listener, Func<TcpClient, CancellationToken, Task> handler, CancellationToken ct)
@@ -348,7 +271,7 @@ public sealed class TakeoverServer : IAsyncDisposable
     }
 
     // =========================================================================
-    // Loopback Admin HTTPS API (127.0.0.1:47990) - Compatible with SunshineApi
+    // Loopback Admin HTTPS API (127.0.0.1:47990)
     // =========================================================================
     private async Task HandleAdminClientAsync(TcpClient tcp, CancellationToken ct)
     {
@@ -360,9 +283,11 @@ public sealed class TakeoverServer : IAsyncDisposable
             EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
         }, ct);
 
+        // Keep read-ahead bytes available for the next request on this connection.
+        using var input = new BufferedStream(ssl);
         while (!ct.IsCancellationRequested)
         {
-            var req = await ReadHttpRequestAsync(ssl, ct);
+            var req = await ReadHttpRequestAsync(input, ct);
             if (req == null) break;
 
             var (method, path, authHeader, body) = req.Value;
@@ -398,17 +323,12 @@ public sealed class TakeoverServer : IAsyncDisposable
             ["address"] = p.Address
         }).ToArray());
 
-    private JsonArray PairedClientsForUi()
-    {
-        lock (stateLock)
+    private static JsonArray PairedClientsForUi(HostPersistedState state) =>
+        new JsonArray(state.Clients.Select(c => (JsonNode)new JsonObject
         {
-            return new JsonArray(LoadStateUnsafe().Clients.Select(c => (JsonNode)new JsonObject
-            {
-                ["uuid"] = c.Uuid,
-                ["name"] = c.Name
-            }).ToArray());
-        }
-    }
+            ["uuid"] = c.Uuid,
+            ["name"] = c.Name
+        }).ToArray());
 
     private (int StatusCode, string Json) HandleAdminHttpRequest(string method, string path, string? authHeader, string body)
     {
@@ -433,7 +353,7 @@ public sealed class TakeoverServer : IAsyncDisposable
                     var state = LoadStateUnsafe();
                     if (!string.IsNullOrWhiteSpace(state.Username))
                     {
-                        if (!VerifyAdminCredentials(currentUsername, currentPassword) && !VerifyBasicHeader(authHeader))
+                        if (!VerifyAdminCredentials(state, currentUsername, currentPassword) && !VerifyBasicHeader(state, authHeader))
                             return (401, "{\"status\":false,\"error\":\"Unauthorized\"}");
                     }
 
@@ -453,7 +373,10 @@ public sealed class TakeoverServer : IAsyncDisposable
             }
         }
 
-        if (!VerifyBasicHeader(authHeader))
+        // Authenticate and render a status response from the same state snapshot.
+        HostPersistedState snapshot;
+        lock (stateLock) snapshot = LoadStateUnsafe();
+        if (!VerifyBasicHeader(snapshot, authHeader))
         {
             return (401, "{\"status\":false,\"error\":\"Unauthorized\"}");
         }
@@ -471,7 +394,7 @@ public sealed class TakeoverServer : IAsyncDisposable
                 ["secureDesktop"] = desk.IsSecureDesktop,
                 ["activeSessions"] = activeSessions.Count,
                 ["pairings"] = PendingPairingsForUi(),
-                ["named_certs"] = PairedClientsForUi()
+                ["named_certs"] = PairedClientsForUi(snapshot)
             };
             return (200, obj.ToJsonString());
         }
@@ -496,7 +419,7 @@ public sealed class TakeoverServer : IAsyncDisposable
                 var pin = root.TryGetProperty("pin", out var p) ? p.GetString() ?? "" : "";
                 var name = root.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
 
-                if (!SunshineApi.ValidPin(pin) || !pendingPairings.TryGetValue(pairingId, out var session))
+                if (pin.Length != 4 || !pin.All(char.IsAsciiDigit) || !pendingPairings.TryGetValue(pairingId, out var session))
                     return (200, "{\"status\":false}");
 
                 var expectedCommit = TakeoverFraming.ComputePairingCommitment(pin, certSha256Hex, session.ClientId, session.TokenHashHex);
@@ -508,10 +431,9 @@ public sealed class TakeoverServer : IAsyncDisposable
                     return (200, "{\"status\":false}");
                 }
 
-                pendingPairings.TryRemove(pairingId, out _);
-
                 lock (stateLock)
                 {
+                    if (!pendingPairings.TryRemove(pairingId, out _)) return (200, "{\"status\":false}");
                     var state = LoadStateUnsafe();
                     state.Clients.RemoveAll(c => string.Equals(c.Uuid, session.ClientId, StringComparison.OrdinalIgnoreCase));
                     state.Clients.Add(new PairedDeviceRecord
@@ -538,7 +460,7 @@ public sealed class TakeoverServer : IAsyncDisposable
             var obj = new JsonObject
             {
                 ["status"] = true,
-                ["named_certs"] = PairedClientsForUi()
+                ["named_certs"] = PairedClientsForUi(snapshot)
             };
             return (200, obj.ToJsonString());
         }
@@ -556,16 +478,16 @@ public sealed class TakeoverServer : IAsyncDisposable
                 {
                     var state = LoadStateUnsafe();
                     removed = state.Clients.RemoveAll(c => string.Equals(c.Uuid, uuid, StringComparison.OrdinalIgnoreCase)) > 0;
-                    SaveStateUnsafe(state);
+                    if (removed) SaveStateUnsafe(state);
                 }
                 // Unpairing a device also removes its SSH access.
                 try { SshAccess.RemoveClient(uuid); } catch { }
 
                 foreach (var kv in activeSessions)
                 {
-                    if (string.Equals(kv.Value.ClientId, uuid, StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(kv.Value, uuid, StringComparison.OrdinalIgnoreCase))
                     {
-                        kv.Value.SessionCts.Cancel();
+                        try { kv.Key.Cancel(); } catch (ObjectDisposedException) { } // Already disconnected.
                     }
                 }
 
@@ -580,7 +502,7 @@ public sealed class TakeoverServer : IAsyncDisposable
         return (404, "{\"status\":false}");
     }
 
-    private bool VerifyBasicHeader(string? authHeader)
+    private static bool VerifyBasicHeader(HostPersistedState state, string? authHeader)
     {
         if (string.IsNullOrWhiteSpace(authHeader) || !authHeader.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase))
             return false;
@@ -589,7 +511,7 @@ public sealed class TakeoverServer : IAsyncDisposable
             var decoded = Encoding.UTF8.GetString(Convert.FromBase64String(authHeader[6..].Trim()));
             var idx = decoded.IndexOf(':');
             if (idx <= 0) return false;
-            return VerifyAdminCredentials(decoded[..idx], decoded[(idx + 1)..]);
+            return VerifyAdminCredentials(state, decoded[..idx], decoded[(idx + 1)..]);
         }
         catch
         {
@@ -659,14 +581,8 @@ public sealed class TakeoverServer : IAsyncDisposable
                     break;
                 }
                 var chunk = new byte[chunkSize];
-                var readTotal = 0;
-                while (readTotal < chunkSize)
-                {
-                    var r = await stream.ReadAsync(chunk.AsMemory(readTotal, chunkSize - readTotal), ct);
-                    if (r == 0) break;
-                    readTotal += r;
-                }
-                bodyStream.Write(chunk, 0, readTotal);
+                if (!await TakeoverFraming.ReadExactAsync(stream, chunk, ct)) return null;
+                bodyStream.Write(chunk);
                 _ = await ReadAsciiLineAsync(stream, ct); // chunk CRLF
             }
             body = Encoding.UTF8.GetString(bodyStream.ToArray());
@@ -674,14 +590,8 @@ public sealed class TakeoverServer : IAsyncDisposable
         else if (contentLength > 0 && contentLength <= 1024 * 1024)
         {
             var bodyBytes = new byte[contentLength];
-            var offset = 0;
-            while (offset < contentLength)
-            {
-                var read = await stream.ReadAsync(bodyBytes.AsMemory(offset, contentLength - offset), ct);
-                if (read == 0) break;
-                offset += read;
-            }
-            body = Encoding.UTF8.GetString(bodyBytes, 0, offset);
+            if (!await TakeoverFraming.ReadExactAsync(stream, bodyBytes, ct)) return null;
+            body = Encoding.UTF8.GetString(bodyBytes);
         }
 
         return (method, path, auth, body);
@@ -740,14 +650,19 @@ public sealed class TakeoverServer : IAsyncDisposable
             monitors
         }, null, writeLock, sessionToken);
 
-        var authenticated = false;
-        var authenticatedClientId = "";
-        var sessionKey = Guid.NewGuid().ToString("N");
-        // Preserve file and process request order while keeping the control channel responsive.
-        var slowWork = Task.CompletedTask;
-        void RunInBackground(Func<Task> work) =>
-            slowWork = slowWork.ContinueWith(async _ => { try { await work(); } catch { } }, sessionToken,
-                TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
+        string? authenticatedClientId = null;
+        // Keep shell working directories and file writes ordered without blocking Files on a slow command.
+        var shellWork = Task.CompletedTask;
+        var managerWork = Task.CompletedTask;
+        Task QueueAfter(Task previous, Func<Task> work) =>
+            previous.ContinueWith(async _ =>
+            {
+                try { await work(); }
+                catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
+                {
+                    // The client left or the connection closed while writing the response.
+                }
+            }, sessionToken, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
         var shellCwd = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
         try
@@ -836,7 +751,6 @@ public sealed class TakeoverServer : IAsyncDisposable
                     if (type == "auth")
                     {
                         var clientId = root.TryGetProperty("clientId", out var cid) ? cid.GetString() ?? "" : "";
-                        var clientName = root.TryGetProperty("clientName", out var cname) ? cname.GetString() ?? "Mac" : "Mac";
                         var proofHex = root.TryGetProperty("proof", out var pr) ? pr.GetString() ?? "" : "";
                         if (!VerifyClientAuthProof(clientId, serverNonce, proofHex))
                         {
@@ -844,16 +758,8 @@ public sealed class TakeoverServer : IAsyncDisposable
                             break;
                         }
 
-                        authenticated = true;
                         authenticatedClientId = clientId;
-                        activeSessions[sessionKey] = new ConnectedClientSession
-                        {
-                            SessionId = sessionKey,
-                            ClientId = clientId,
-                            ClientName = clientName,
-                            SessionCts = sessionCts
-                        };
-
+                        activeSessions[sessionCts] = clientId;
                         var curDesk = SecureDesktopManager.GetDesktopState();
                         await TakeoverFraming.WriteFrameAsync(ssl, new
                         {
@@ -867,7 +773,7 @@ public sealed class TakeoverServer : IAsyncDisposable
                         continue;
                     }
 
-                    if (!authenticated)
+                    if (authenticatedClientId == null)
                     {
                         await TakeoverFraming.WriteFrameAsync(ssl, new { type = "error", error = "Unauthenticated session." }, null, writeLock, sessionToken);
                         break;
@@ -890,13 +796,6 @@ public sealed class TakeoverServer : IAsyncDisposable
                             break;
                         }
 
-                        case "clipboard_get":
-                        {
-                            var text = RemoteOsController.GetClipboardText();
-                            await TakeoverFraming.WriteFrameAsync(ssl, new { type = "clipboard_data", text }, null, writeLock, sessionToken);
-                            break;
-                        }
-
                         case "clipboard_set":
                         {
                             var text = root.TryGetProperty("text", out var tp) ? tp.GetString() ?? "" : "";
@@ -909,7 +808,7 @@ public sealed class TakeoverServer : IAsyncDisposable
                             var cmdId = root.TryGetProperty("id", out var idp) ? idp.GetString() ?? "1" : "1";
                             var command = root.TryGetProperty("command", out var cmdp) ? cmdp.GetString() ?? "" : "";
                             var shell = root.TryGetProperty("shell", out var shp) ? shp.GetString() ?? "powershell" : "powershell";
-                            _ = Task.Run(async () =>
+                            shellWork = QueueAfter(shellWork, async () =>
                             {
                                 var output = await RemoteOsController.ExecuteCommandAsync(command, shellCwd, shell);
                                 shellCwd = output.WorkingDirectory;
@@ -922,14 +821,14 @@ public sealed class TakeoverServer : IAsyncDisposable
                                     stderr = output.Stderr,
                                     cwd = output.WorkingDirectory
                                 }, null, writeLock, sessionToken);
-                            }, sessionToken);
+                            });
                             break;
                         }
 
                         case "fs_list":
                         {
                             var reqPath = root.TryGetProperty("path", out var pp) ? pp.GetString() ?? "" : "";
-                            RunInBackground(async () =>
+                            managerWork = QueueAfter(managerWork, async () =>
                             {
                                 var listing = RemoteOsController.ListDirectory(reqPath);
                                 await TakeoverFraming.WriteFrameAsync(ssl, new
@@ -943,8 +842,7 @@ public sealed class TakeoverServer : IAsyncDisposable
                                         name = e.Name,
                                         path = e.Path,
                                         isDir = e.IsDirectory,
-                                        size = e.Size,
-                                        modified = e.Modified
+                                        size = e.Size
                                     })
                                 }, null, writeLock, sessionToken);
                             });
@@ -954,7 +852,7 @@ public sealed class TakeoverServer : IAsyncDisposable
                         case "fs_download":
                         {
                             var reqPath = root.TryGetProperty("path", out var pp) ? pp.GetString() ?? "" : "";
-                            RunInBackground(async () =>
+                            managerWork = QueueAfter(managerWork, async () =>
                             {
                                 try
                                 {
@@ -985,11 +883,11 @@ public sealed class TakeoverServer : IAsyncDisposable
                         case "fs_upload":
                         {
                             var destPath = root.TryGetProperty("path", out var pp) ? pp.GetString() ?? "" : "";
-                            RunInBackground(async () =>
+                            managerWork = QueueAfter(managerWork, async () =>
                             {
                                 try
                                 {
-                                    RemoteOsController.WriteFileBytes(destPath, binaryPayload);
+                                    RemoteOsController.WriteFileBytes(destPath, binaryPayload, overwrite: false);
                                     await TakeoverFraming.WriteFrameAsync(ssl, new
                                     {
                                         type = "fs_upload_result",
@@ -1011,24 +909,9 @@ public sealed class TakeoverServer : IAsyncDisposable
                             break;
                         }
 
-                        case "fs_delete":
-                        {
-                            var targetPath = root.TryGetProperty("path", out var pp) ? pp.GetString() ?? "" : "";
-                            try
-                            {
-                                RemoteOsController.DeletePath(targetPath);
-                                await TakeoverFraming.WriteFrameAsync(ssl, new { type = "fs_delete_result", ok = true, path = targetPath }, null, writeLock, sessionToken);
-                            }
-                            catch (Exception ex)
-                            {
-                                await TakeoverFraming.WriteFrameAsync(ssl, new { type = "fs_delete_result", ok = false, path = targetPath, error = ex.Message }, null, writeLock, sessionToken);
-                            }
-                            break;
-                        }
-
                         case "proc_list":
                         {
-                            RunInBackground(async () =>
+                            managerWork = QueueAfter(managerWork, async () =>
                             {
                                 var procs = RemoteOsController.ListProcesses();
                                 await TakeoverFraming.WriteFrameAsync(ssl, new
@@ -1039,7 +922,6 @@ public sealed class TakeoverServer : IAsyncDisposable
                                         pid = p.Id,
                                         name = p.Name,
                                         memoryMb = p.MemoryMb,
-                                        elevated = p.Elevated,
                                         title = p.WindowTitle
                                     })
                                 }, null, writeLock, sessionToken);
@@ -1050,7 +932,7 @@ public sealed class TakeoverServer : IAsyncDisposable
                         case "proc_kill":
                         {
                             var pid = root.TryGetProperty("pid", out var pidp) && pidp.TryGetInt32(out var pv) ? pv : 0;
-                            var ok = RemoteOsController.KillProcess(pid);
+                            var ok = await RemoteOsController.KillProcessAsync(pid, sessionToken);
                             await TakeoverFraming.WriteFrameAsync(ssl, new { type = "proc_kill_result", ok, pid }, null, writeLock, sessionToken);
                             break;
                         }
@@ -1069,7 +951,7 @@ public sealed class TakeoverServer : IAsyncDisposable
         finally
         {
             sessionCts.Cancel();
-            activeSessions.TryRemove(sessionKey, out _);
+            activeSessions.TryRemove(sessionCts, out _);
         }
     }
 

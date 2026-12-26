@@ -22,10 +22,13 @@ jobs:
           cache: 'npm'
       - name: Test Windows host and control protocol
         run: dotnet run --project tests/Orbit.Tests -c Release
+      - name: Check Windows service upgrades preserve paired devices
+        shell: pwsh
+        run: ./tests/Orbit.Tests/ServiceConfig.ps1
       - name: Build native Windows engine
         run: dotnet publish host/Orbit.Host -c Release -r win-x64 --self-contained true -o dist/Orbit-Host
       - name: Install Electron dependencies
-        run: npm install
+        run: npm ci
       - name: Stamp the build number into the app
         shell: bash
         run: |
@@ -51,7 +54,7 @@ jobs:
           node-version: '22'
           cache: 'npm'
       - name: Install Electron dependencies
-        run: npm install
+        run: npm ci
       - name: Stamp the build number into the app
         shell: bash
         run: |

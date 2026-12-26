@@ -24,11 +24,15 @@ This mode uses the Mac’s existing **Orbit GPU pairing** and two cached PC disp
 
 ### Playtesting on Wi-Fi
 
-Start with **Balanced** (12 Mbps) and **1080p · 60**. Reopen the stream after changing its settings. In a live Space, press **Control + Option + Shift + M** to send relative mouse movement. Returning to the desktop or switching monitors releases capture. Enable it again when the monitor is live.
+If the stream stutters on **Low Data**, choose **Settings → Video size & fps → 720p · 60** as well. Close both stream windows and reopen the connection. The requested profile should show **1280×720, 60 fps, 4 Mbps**. Low Data at 1080p or 1440p still targets 6 Mbps and preserves the selected frame rate. A lower resolution can make small text harder to read.
 
-Use **Control + Option + Shift + S** while turning the camera in the same scene. If network round trip or jitter spikes, try **Low Data** (6 Mbps) at the same resolution first. If the connection is stable and the Mac display and game support it, compare **1080p · 120**. The overlay shows individual timings. Total input delay also depends on the game, input devices and display.
+Use **Control + Option + Shift + M** for game mouse input once the monitor is live. Switching monitors or returning to the desktop releases capture.
 
-The stream panel shows which saved address answered. If using Tailscale, run `tailscale ping PC_NAME` with the PC’s Tailscale name to check whether it reaches a direct connection after the first few probes. If Orbit control is offline but the Mac has a paired GPU host and cached displays, **Try video** can still reach Sunshine. Files and Terminal require the control service.
+Press **Control + Option + Shift + S** while turning the camera in the same scene. Compare frame rate, round trip, jitter and decode time. A question mark means no network sample has arrived yet. These timings do not measure total input delay. If the connection is stable, compare **1080p · 60** on **Balanced** (12 Mbps) for sharper text.
+
+The stream panel shows which saved address answered. With Tailscale, run `tailscale ping PC_NAME` on your Mac to see whether the connection becomes direct after the first few probes. A fallback address alone does not tell you if traffic is relayed.
+
+Saved GPU-paired PCs with cached displays show **Try video** during discovery and when Orbit control is offline. Files, Terminal and Processes still need the management service. Orbit checks for updates outside remote sessions and cancels an active update download when you connect.
 
 ## Using Moonlight from a Mac
 
@@ -64,7 +68,11 @@ Install Sunshine separately on Windows. For a new setup, use base port `48989` s
 
 ### Upgrading from an older build
 
-Update both computers. The Windows host no longer captures desktop images or handles desktop mouse and keyboard events. Without a video pairing, Orbit opens the management tools. An older client relying on the image stream will no longer receive a desktop from the updated host.
+Update both computers. If you already enabled the administrator service, use **Settings → Administrator service → Active · Re-apply** while at the PC to refresh its separate installed copy. This restarts the Windows service. The new installer preserves its current device list on re-apply.
+
+The new host refuses to replace an existing file during an upload. An older Windows service can still overwrite it, even with an updated Mac. Choose a unique filename when working with mixed versions. The current transfer limit is 32 MiB per file. New downloads also refuse to overwrite existing files in Downloads.
+
+The Windows host no longer captures desktop images or handles desktop mouse and keyboard events. Without a video pairing, Orbit opens the management tools. An older client relying on the image stream will no longer receive a desktop from the updated host.
 
 The old **Fit Window** and physical screen blanking controls are gone. Viewing or interacting with UAC prompts and the Windows lock screen depends on the streaming host. Test those screens while you still have local access if you rely on them.
 
@@ -76,6 +84,7 @@ On Windows, install the .NET 10 SDK and build the host before packaging the app.
 
 ```powershell
 dotnet run --project tests/Orbit.Tests -c Release
+./tests/Orbit.Tests/ServiceConfig.ps1
 dotnet publish host/Orbit.Host -c Release -r win-x64 --self-contained true -o dist/Orbit-Host
 npm run dist:win
 ```

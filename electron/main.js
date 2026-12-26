@@ -6,11 +6,11 @@ const net = require('net');
 const tls = require('tls');
 const https = require('https');
 const crypto = require('crypto');
-const { spawn, execFile, execFileSync } = require('child_process');
+const { spawn, execFile } = require('child_process');
+const { promisify } = require('node:util');
 const { VideoSession } = require('./video-session');
 const { SpaceSession } = require('./space-session');
-const { NativeVideoSession, macPreferences, macProfile } = require('./native-video-session');
-const QUALITY_KBPS = Object.freeze({ crisp: 25000, balanced: 12000, low: 6000 });
+const { NativeVideoSession, macPreferences, macProfile, QUALITY_KBPS } = require('./native-video-session');
 const { ENGINE_ADMIN_PORT, ENGINE_TAKEOVER_PORT } = require('./ports');
 const { isValidAccelerator } = require('./shortcut-keys');
 
@@ -53,9 +53,8 @@ let cachedHostPaths = null;
 function stopOrbitEngine(folder) {
   const prefix = folder.replace(/'/g, "''");
   const command = `Get-Process -Name 'Orbit.Host','sunshine' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '${prefix}\\*' } | Stop-Process -Force`;
-  try {
-    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { stdio: 'ignore', windowsHide: true, timeout: 20000 });
-  } catch {}
+  return promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command],
+    { windowsHide: true, timeout: 20000 }).catch(error => console.warn('Host stop failed:', error.message));
 }
 
 // This computer's own SSH public key, if it has one (public keys are safe to share).
@@ -68,11 +67,17 @@ function readSshPublicKey() {
   return '';
 }
 
-function ensureWindowsHostPrepared(force = false) {
+// Startup and host status can overlap. Only one caller may refresh the installed files.
+let preparingHost;
+async function ensureWindowsHostPrepared(force = false) {
   if (!isWindows) return null;
-  if (cachedHostPaths && !force && hostAdminCredentials) {
-    return cachedHostPaths;
-  }
+  if (preparingHost) return preparingHost;
+  if (!force && cachedHostPaths && hostAdminCredentials) return cachedHostPaths;
+  preparingHost = prepareWindowsHost().finally(() => { preparingHost = null; });
+  return preparingHost;
+}
+
+async function prepareWindowsHost() {
   const workRoot = getWindowsWorkRoot();
   const runtimeDir = path.join(workRoot, 'runtime', 'sunshine', 'Sunshine');
   const configDir = path.join(runtimeDir, 'config');
@@ -88,7 +93,7 @@ function ensureWindowsHostPrepared(force = false) {
   if (fs.existsSync(srcScripts) && path.resolve(srcScripts) !== path.resolve(scriptsDest)) {
     for (const file of fs.readdirSync(srcScripts)) {
       if (file.endsWith('.ps1')) {
-        fs.copyFileSync(path.join(srcScripts, file), path.join(scriptsDest, file));
+        await fs.promises.copyFile(path.join(srcScripts, file), path.join(scriptsDest, file));
       }
     }
   }
@@ -111,21 +116,17 @@ function ensureWindowsHostPrepared(force = false) {
   const staleEngine = !fs.existsSync(agentExe) || engineFingerprint(runtimeDir) !== engineFingerprint(srcEngine);
   if (fs.existsSync(path.join(srcEngine, 'Orbit.Host.exe')) && staleEngine) {
     // Stop the copy first: Windows won't overwrite running files, and a half-copied engine drops every connection.
-    stopOrbitEngine(runtimeDir);
-    let incomplete = false;
-    for (const file of fs.readdirSync(srcEngine)) {
-      const fullSrc = path.join(srcEngine, file);
-      if (fs.statSync(fullSrc).isFile()) {
-        try {
-          fs.copyFileSync(fullSrc, path.join(runtimeDir, file));
-        } catch {
-          incomplete = true;
-        }
-      }
+    if (fs.existsSync(agentExe) || fs.existsSync(path.join(runtimeDir, 'sunshine.exe'))) {
+      await stopOrbitEngine(runtimeDir);
     }
-    // A failed copy must not look current, so the next check copies again.
-    if (incomplete) {
-      try { fs.rmSync(path.join(runtimeDir, 'Orbit.Core.dll'), { force: true }); } catch {}
+    try {
+      for (const entry of await fs.promises.readdir(srcEngine, { withFileTypes: true })) {
+        if (entry.isFile()) await fs.promises.copyFile(path.join(srcEngine, entry.name), path.join(runtimeDir, entry.name));
+      }
+    } catch (error) {
+      // Mark an interrupted refresh stale for the next attempt.
+      await fs.promises.rm(path.join(runtimeDir, 'Orbit.Core.dll'), { force: true });
+      throw error;
     }
     // Older versions also ran a renamed copy called sunshine.exe, the same name as the real Sunshine.
     for (const old of ['sunshine.exe', 'sunshine.runtimeconfig.json', 'sunshine.deps.json']) {
@@ -148,56 +149,41 @@ function ensureWindowsHostPrepared(force = false) {
   const stateFile = path.join(configDir, 'sunshine_state.json');
   const localKeyFile = path.join(configDir, 'local_admin_key.json');
 
-  // Auto-provision loopback admin credentials so the user never has to set/type a password
-  try {
-    let localCreds = null;
-    if (fs.existsSync(localKeyFile)) {
-      localCreds = JSON.parse(fs.readFileSync(localKeyFile, 'utf8'));
-    }
-    if (!localCreds || !localCreds.username || !localCreds.password) {
-      localCreds = {
-        username: 'orbit',
-        password: crypto.randomBytes(24).toString('hex')
-      };
-      fs.writeFileSync(localKeyFile, JSON.stringify(localCreds, null, 2), 'utf8');
-    }
+  // Preserve the host's pairing records when provisioning the local login.
+  let localCreds = null;
+  if (fs.existsSync(localKeyFile)) {
+    localCreds = JSON.parse(fs.readFileSync(localKeyFile, 'utf8'));
+  }
+  if (!localCreds || !localCreds.username || !localCreds.password) {
+    localCreds = {
+      username: 'orbit',
+      password: crypto.randomBytes(24).toString('hex')
+    };
+    replaceJson(localKeyFile, localCreds);
+  }
 
-    let stateObj = { username: '', passwordSaltHex: '', passwordHashHex: '', clients: [] };
-    if (fs.existsSync(stateFile)) {
-      try {
-        const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-        if (parsed && typeof parsed === 'object') {
-          stateObj = {
-            username: parsed.username || '',
-            passwordSaltHex: parsed.passwordSaltHex || '',
-            passwordHashHex: parsed.passwordHashHex || '',
-            clients: Array.isArray(parsed.clients) ? parsed.clients : []
-          };
-        }
-      } catch {}
-    }
+  const stateObj = fs.existsSync(stateFile)
+    ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : { clients: [] };
+  if (!Array.isArray(stateObj.clients)) throw new Error('Cannot read the existing Orbit pairing list.');
 
-    const saltBuf =
-      stateObj.passwordSaltHex && stateObj.passwordSaltHex.length === 32
-        ? Buffer.from(stateObj.passwordSaltHex, 'hex')
-        : crypto.randomBytes(16);
-    const expectedHashHex = crypto
-      .pbkdf2Sync(localCreds.password, saltBuf, 100000, 32, 'sha256')
-      .toString('hex')
-      .toUpperCase();
+  const saltBuf =
+    stateObj.passwordSaltHex && stateObj.passwordSaltHex.length === 32
+      ? Buffer.from(stateObj.passwordSaltHex, 'hex')
+      : crypto.randomBytes(16);
+  const expectedHashHex = (await promisify(crypto.pbkdf2)(localCreds.password, saltBuf, 100000, 32, 'sha256'))
+    .toString('hex').toUpperCase();
 
-    if (
-      stateObj.username !== localCreds.username ||
-      stateObj.passwordHashHex.toUpperCase() !== expectedHashHex
-    ) {
-      stateObj.username = localCreds.username;
-      stateObj.passwordSaltHex = saltBuf.toString('hex').toUpperCase();
-      stateObj.passwordHashHex = expectedHashHex;
-      fs.writeFileSync(stateFile, JSON.stringify(stateObj, null, 2), 'utf8');
-    }
+  if (
+    stateObj.username !== localCreds.username ||
+    stateObj.passwordHashHex?.toUpperCase() !== expectedHashHex
+  ) {
+    stateObj.username = localCreds.username;
+    stateObj.passwordSaltHex = saltBuf.toString('hex').toUpperCase();
+    stateObj.passwordHashHex = expectedHashHex;
+    replaceJson(stateFile, stateObj);
+  }
 
-    hostAdminCredentials = { username: localCreds.username, password: localCreds.password };
-  } catch {}
+  hostAdminCredentials = localCreds;
 
   cachedHostPaths = {
     runtimeDir,
@@ -216,9 +202,8 @@ function loadClientConfig() {
   const cfgPath = getClientConfigPath();
   let cfg = {};
   if (fs.existsSync(cfgPath)) {
-    try {
-      cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-    } catch {}
+    // Never regenerate keys over a corrupt or temporarily unreadable pairing file.
+    cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
   }
   let changed = false;
   if (!cfg.clientId) {
@@ -259,48 +244,30 @@ function saveClientConfig(cfg) {
     streamShortcuts: cfg.streamShortcuts,
     computers: cfg.computers
   };
-  fs.writeFileSync(getClientConfigPath(), JSON.stringify(copy, null, 2), 'utf8');
+  replaceJson(getClientConfigPath(), copy);
+}
+
+// Serialize small edits between IPC calls and leave the old file intact on write failure.
+function replaceJson(file, data) {
+  fs.writeFileSync(file + '.tmp', JSON.stringify(data, null, 2), { mode: 0o600 });
+  fs.renameSync(file + '.tmp', file);
 }
 
 // ============================================================================
 // Network & Crypto Helpers
 // ============================================================================
-let cachedNetInfo = null;
-let cachedNetInfoAt = 0;
-
-function getNetworkAddresses() {
-  const now = Date.now();
-  if (cachedNetInfo && now - cachedNetInfoAt < 15000) {
-    return cachedNetInfo;
-  }
-  const interfaces = os.networkInterfaces();
-  let tailscaleIp = null;
-  const lanIps = [];
-
-  for (const [name, addrs] of Object.entries(interfaces)) {
-    if (!addrs) continue;
-    for (const addr of addrs) {
-      if (addr.family !== 'IPv4' || addr.internal) continue;
-      const parts = addr.address.split('.').map(Number);
-      if (parts[0] === 169 && parts[1] === 254) continue;
-      const isTailscale =
-        name.toLowerCase().includes('tailscale') ||
-        (parts[0] === 100 && (parts[1] & 0xc0) === 0x40);
-      if (isTailscale && !tailscaleIp) {
-        tailscaleIp = addr.address;
-      } else {
-        lanIps.push(addr.address);
-      }
+function primaryAddress() {
+  let lanIp;
+  for (const [name, addrs] of Object.entries(os.networkInterfaces())) {
+    for (const addr of addrs || []) {
+      if (addr.family !== 'IPv4' || addr.internal || addr.address.startsWith('169.254.')) continue;
+      const [first, second] = addr.address.split('.').map(Number);
+      // Prefer a Tailscale address the Mac can also use away from home (100.64.0.0/10).
+      if (name.toLowerCase().includes('tailscale') || (first === 100 && second >= 64 && second <= 127)) return addr.address;
+      lanIp ??= addr.address;
     }
   }
-  cachedNetInfo = {
-    hostname: os.hostname(),
-    tailscaleIp,
-    lanIp: lanIps[0] || null,
-    primaryAddress: tailscaleIp || lanIps[0] || '127.0.0.1'
-  };
-  cachedNetInfoAt = now;
-  return cachedNetInfo;
+  return lanIp;
 }
 
 function computePairingCommitment(pin, certSha256Hex, clientId, tokenHashHex) {
@@ -328,7 +295,7 @@ function computeAuthProof(tokenHashHex, serverNonce, certSha256Hex) {
     .toLowerCase();
 }
 
-const { writeProtocolFrame, FrameAccumulator } = require('./protocol');
+const { writeProtocolFrame, receiveFrames, MAX_BINARY_BYTES } = require('./protocol');
 
 // ============================================================================
 // Windows Host Engine & Admin Loopback API Client
@@ -340,12 +307,9 @@ const loopbackHttpsAgent = new https.Agent({
   rejectUnauthorized: false
 });
 
-function adminApiRequest(method, apiPath, bodyObj = null) {
+async function adminApiRequest(method, apiPath, bodyObj = null) {
+  if (!await ensureWindowsHostPrepared()) throw new Error('Host unavailable.');
   return new Promise((resolve, reject) => {
-    const paths = ensureWindowsHostPrepared();
-    if (!paths) {
-      return reject(new Error('Host engine is starting up. Please wait a moment.'));
-    }
     const creds = hostAdminCredentials;
     const headers = { 'Content-Type': 'application/json' };
     if (creds && creds.username) {
@@ -410,9 +374,10 @@ function isEngineProcessRunning() {
   });
 }
 
+let startingHost;
 async function startLocalWindowsEngineIfNeeded() {
   if (!isWindows) return false;
-  const paths = ensureWindowsHostPrepared(); // also replaces an engine copy left over from an older version
+  const paths = await ensureWindowsHostPrepared(); // also replaces an engine copy left over from an older version
   const running = await isEngineProcessRunning();
   if (running) return true;
 
@@ -431,20 +396,6 @@ async function startLocalWindowsEngineIfNeeded() {
   } catch {
     return false;
   }
-}
-
-function runPowerShellCheck(scriptPath) {
-  return new Promise((resolve) => {
-    if (!isWindows || !fs.existsSync(scriptPath)) return resolve(false);
-    execFile(
-      'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-      { windowsHide: true, timeout: 8000 },
-      (err) => {
-        resolve(!err);
-      }
-    );
-  });
 }
 
 // ============================================================================
@@ -539,23 +490,41 @@ function parseHostPort(addressInput) {
   return { host: trimmed, port: ENGINE_TAKEOVER_PORT };
 }
 
-// Probes may finish after a preference change, a new pairing or removal of a PC.
-// Only write connection status for the pairing we actually probed.
-function saveProbeResults(results, adding = false) {
-  const current = loadClientConfig();
+// Reachability only describes this run. Keep credentials and video profiles in the main process.
+const reachability = new Map();
+function computerCards(computers) {
+  return computers.map(pc => {
+    const online = reachability.get(pc.address) ?? null;
+    const paired = Boolean(pc.paired);
+    return { address: pc.address, name: pc.name, paired, online,
+      canTryVideo: !online && paired && hasCachedMacVideo(pc) };
+  });
+}
+
+// Read after discovery so a removal, pairing or settings edit wins over a late probe.
+function applyProbes(results, adding = false) {
+  const cfg = loadClientConfig();
+  const byAddress = new Map(cfg.computers.map(pc => [pc.address, pc]));
+  let changed = false;
   for (const result of results) {
-    const pc = current.computers.find(c => c.address.toLowerCase() === result.address.toLowerCase());
+    let pc = byAddress.get(result.address);
     if (!pc) {
-      if (adding) current.computers.push(result);
-      continue;
+      if (!adding) continue;
+      pc = { address: result.address, name: result.name, paired: false };
+      cfg.computers.push(pc);
+      changed = true;
     }
     if (result.tokenHashHex !== pc.tokenHashHex) continue;
-    for (const key of ['online', 'statusUnknown', 'name', 'paired', 'privilege', 'desktop', 'certSha256']) {
-      if (key in result) pc[key] = result[key];
+    reachability.set(pc.address, result.online);
+    if (!result.online) continue;
+    for (const key of ['name', 'paired', 'certSha256']) {
+      if (pc[key] === result[key]) continue;
+      pc[key] = result[key];
+      changed = true;
     }
   }
-  saveClientConfig(current);
-  return current.computers;
+  if (changed) saveClientConfig(cfg);
+  return computerCards(cfg.computers);
 }
 
 function hasCachedMacVideo(pc) {
@@ -566,45 +535,31 @@ function hasCachedMacVideo(pc) {
 function probeSingleComputer(entry, cfg) {
   return new Promise((resolve) => {
     const { host, port } = parseHostPort(entry.address);
-    let settled = false;
+    const sock = tls.connect({ host, port, rejectUnauthorized: false }, () => {
+      sock.setNoDelay(true);
+      writeProtocolFrame(sock, { type: 'probe', clientId: cfg.clientId, clientName: os.hostname() });
+    });
     const finish = (update) => {
-      if (settled) return;
-      settled = true;
-      try {
-        sock.destroy();
-      } catch {}
-      resolve({ ...entry, ...update, statusUnknown: false });
+      clearTimeout(deadline);
+      resolve({ ...entry, ...update });
+      sock.destroy();
     };
+    // Bound the entire status check, including DNS and a silent TLS peer.
+    const deadline = setTimeout(() => finish({ online: false }), 3000);
 
-    const sock = tls.connect(
-      { host, port, rejectUnauthorized: false, timeout: 3000 },
-      () => {
-        sock.setNoDelay(true);
-        writeProtocolFrame(sock, {
-          type: 'probe',
-          clientId: cfg.clientId,
-          clientName: os.hostname()
-        });
-      }
-    );
-
-    const acc = new FrameAccumulator((json) => {
+    receiveFrames(sock, (json) => {
       if (json.type === 'probe_result') {
         finish({
           online: true,
           name: json.hostname || entry.name,
           paired: Boolean(json.paired),
-          privilege: json.privilege || 'Standard',
-          desktop: json.desktop || 'Default',
           certSha256: json.paired && !entry.certSha256 ? peerFingerprint(sock) : entry.certSha256
         });
       }
     });
 
-    sock.on('data', (chunk) => acc.push(chunk));
-    sock.on('error', () => finish({ online: false }));
-    sock.on('timeout', () => finish({ online: false }));
-    setTimeout(() => finish({ online: false }), 3200);
+    sock.once('error', () => finish({ online: false }));
+    sock.once('close', () => { clearTimeout(deadline); resolve({ ...entry, online: false }); });
   });
 }
 
@@ -612,24 +567,21 @@ function probeSingleComputer(entry, cfg) {
 // IPC Handlers
 // ============================================================================
 function registerIpcHandlers() {
-  ipcMain.handle('app:info', async () => {
-    if (isWindows) startLocalWindowsEngineIfNeeded();
-    const { qualityMode, streamShortcuts, macStream } = loadClientConfig();
-    return {
-      platform: process.platform,
-      isWindows,
-      clientConfig: { qualityMode, streamShortcuts, macStream }
-    };
+  ipcMain.handle('app:info', () => {
+    const { qualityMode, streamShortcuts, macStream, computers } = loadClientConfig();
+    return { isWindows, clientConfig: { qualityMode, streamShortcuts, macStream, computers: computerCards(computers) } };
   });
 
   ipcMain.handle('settings:stream', (_event, { qualityMode, macStream } = {}) => {
     const cfg = loadClientConfig();
+    const previousQuality = cfg.qualityMode;
+    const previousStream = JSON.stringify(cfg.macStream);
     if (qualityMode !== undefined) {
       if (typeof qualityMode !== 'string' || !Object.hasOwn(QUALITY_KBPS, qualityMode)) throw new Error('Unknown quality.');
       cfg.qualityMode = qualityMode;
     }
     if (process.platform === 'darwin' && macStream) cfg.macStream = macPreferences({ ...cfg.macStream, ...macStream });
-    saveClientConfig(cfg);
+    if (cfg.qualityMode !== previousQuality || JSON.stringify(cfg.macStream) !== previousStream) saveClientConfig(cfg);
     return { qualityMode: cfg.qualityMode, macStream: cfg.macStream };
   });
 
@@ -672,49 +624,28 @@ function registerIpcHandlers() {
   // --- Windows Host Mode Handlers ---
   ipcMain.handle('host:get-status', async () => {
     if (!isWindows) return { supported: false };
-    ensureWindowsHostPrepared();
-
-    let running = false;
-    let privilege = 'Standard';
-    let activeSessions = 0;
-    let pendingPairs = [];
-    let pairedClients = [];
-
-    if (hostAdminCredentials) {
-      try {
-        const { data } = await adminApiRequest('GET', 'api/config');
-        running = Boolean(data?.status);
-        if (running) {
-          privilege = data.privilege || 'Standard';
-          activeSessions = data.activeSessions || 0;
-          // An older installed service may outlive an Electron update.
-          pendingPairs = data.pairings ?? (await adminApiRequest('GET', 'api/pin')).data.pairings ?? [];
-          pairedClients = data.named_certs ?? (await adminApiRequest('GET', 'api/clients/list')).data.named_certs ?? [];
-        }
-      } catch (err) {
-        if (String(err.message).includes('Unauthorized')) {
-          ensureWindowsHostPrepared(true);
-        } else {
-          running = await startLocalWindowsEngineIfNeeded();
-        }
+    if (startingHost) await startingHost;
+    const status = { supported: true, network: { primaryAddress: primaryAddress() } };
+    try {
+      const { data } = await adminApiRequest('GET', 'api/config');
+      if (!data?.status) return { ...status, running: false };
+      return {
+        ...status, running: true, privilege: data.privilege, activeSessions: data.activeSessions,
+        // A service installed before build 42 may outlive the Electron update.
+        pendingPairs: data.pairings ?? (await adminApiRequest('GET', 'api/pin')).data.pairings,
+        pairedClients: data.named_certs ?? (await adminApiRequest('GET', 'api/clients/list')).data.named_certs
+      };
+    } catch (error) {
+      if (error.message === 'Unauthorized') {
+        await ensureWindowsHostPrepared(true);
+        return { ...status, running: false };
       }
-    } else {
-      running = await startLocalWindowsEngineIfNeeded();
+      return { ...status, running: await startLocalWindowsEngineIfNeeded() };
     }
-
-    return {
-      supported: true,
-      running,
-      privilege,
-      activeSessions,
-      pendingPairs,
-      pairedClients,
-      network: getNetworkAddresses()
-    };
   });
 
   ipcMain.handle('host:enable-system-access', async () => {
-    const paths = ensureWindowsHostPrepared(true);
+    const paths = await ensureWindowsHostPrepared(true);
     const fwScript = path.join(paths.scriptsDir, 'enable-firewall.ps1').replace(/'/g, "''");
     const adminScript = path.join(paths.scriptsDir, 'start-host-admin.ps1').replace(/'/g, "''");
     const innerCmd = `& '${fwScript}'; & '${adminScript}'`;
@@ -746,11 +677,10 @@ function registerIpcHandlers() {
       } catch {}
     }
 
-    const firewallAllowed = await runPowerShellCheck(path.join(paths.scriptsDir, 'check-firewall.ps1'));
     if (verifiedPrivilege !== 'SYSTEM' && verifiedPrivilege !== 'Administrator') {
       throw new Error('Administrator service did not start in SYSTEM mode. Try clicking Enable again.');
     }
-    return { ok: true, privilege: verifiedPrivilege, firewallAllowed };
+    return { ok: true, privilege: verifiedPrivilege };
   });
 
   ipcMain.handle('host:pair-mac', async (_event, { pairingId, pin, name }) => {
@@ -785,11 +715,8 @@ function registerIpcHandlers() {
   // --- Client / Remote OS Takeover Mode Handlers ---
   ipcMain.handle('client:list-pcs', async () => {
     const cfg = loadClientConfig();
-    const updated = await Promise.all(cfg.computers.map((pc) => probeSingleComputer(pc, cfg)));
-    // Discovery checks Orbit control only. Sunshine can still be reachable via its own fallback.
-    return saveProbeResults(updated).map(pc => ({
-      ...pc, canTryVideo: !pc.online && Boolean(pc.paired) && hasCachedMacVideo(pc)
-    }));
+    if (!cfg.computers.length) return [];
+    return applyProbes(await Promise.all(cfg.computers.map(pc => probeSingleComputer(pc, cfg))));
   });
 
   ipcMain.handle('client:add-pc', async (_event, { address }) => {
@@ -797,60 +724,51 @@ function registerIpcHandlers() {
     if (!host) throw new Error('Enter a PC IP or Tailscale address.');
     const canonical = port === ENGINE_TAKEOVER_PORT ? host : `${host}:${port}`;
     const cfg = loadClientConfig();
-    let existing = cfg.computers.find((c) => c.address.toLowerCase() === canonical.toLowerCase());
-    const adding = !existing;
-    if (adding) {
-      existing = {
-        address: canonical,
-        name: host,
-        certSha256: '',
-        paired: false,
-        online: false,
-        privilege: 'Standard',
-        desktop: 'Default'
-      };
-    }
-    const probed = await probeSingleComputer(existing, cfg);
-    return saveProbeResults([probed], adding);
+    const existing = cfg.computers.find(c => c.address.toLowerCase() === canonical.toLowerCase());
+    const probed = await probeSingleComputer(existing || { address: canonical, name: host }, cfg);
+    return applyProbes([probed], !existing);
   });
 
   ipcMain.handle('client:remove-pc', (_event, { address }) => {
     const cfg = loadClientConfig();
-    cfg.computers = cfg.computers.filter((c) => c.address.toLowerCase() !== String(address).toLowerCase());
-    saveClientConfig(cfg);
-    return cfg.computers;
+    const index = cfg.computers.findIndex(pc => pc.address === address);
+    if (index >= 0) {
+      cfg.computers.splice(index, 1);
+      saveClientConfig(cfg);
+      reachability.delete(address);
+    }
+    return computerCards(cfg.computers);
   });
 
+  function cancelPairing() {
+    const sock = pairSocket;
+    pairSocket = null;
+    sock?.destroy();
+  }
   ipcMain.handle('client:start-pair', (_event, { address }) => {
-    if (pairSocket) {
-      try {
-        pairSocket.destroy();
-      } catch {}
-      pairSocket = null;
-    }
+    cancelPairing();
     const cfg = loadClientConfig();
     const { host, port } = parseHostPort(address);
     const pin = String(crypto.randomInt(1000, 10000));
     // A fresh secret for each PC: a wrong or hostile machine only learns a secret that opens nothing else.
     const tokenHashHex = crypto.randomBytes(32).toString('hex');
     let certSha256 = '';
-    let done = false;
 
     const sock = tls.connect({ host, port, rejectUnauthorized: false }, () => {
       sock.setNoDelay(true);
     });
     pairSocket = sock;
     const finish = (result) => {
-      if (done) return;
-      done = true;
+      if (pairSocket !== sock) return;
+      pairSocket = null;
       if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('client:pair-Complete', { address, hostname: host, ...result });
+        mainWindow.webContents.send('client:pair-Complete', result);
       }
       sock.destroy();
-      if (pairSocket === sock) pairSocket = null;
     };
 
-    const acc = new FrameAccumulator((json) => {
+    receiveFrames(sock, (json) => {
+      if (pairSocket !== sock) return;
       if (json.type === 'hello') {
         certSha256 = String(json.certSha256 || '').toLowerCase();
         // Only send the secret to the machine that really holds the certificate it reports.
@@ -872,43 +790,36 @@ function registerIpcHandlers() {
           const pc = freshCfg.computers.find((c) => c.address.toLowerCase() === String(address).toLowerCase());
           if (pc) {
             pc.paired = true;
-            pc.online = true;
+            reachability.set(pc.address, true);
             pc.name = json.hostname || pc.name;
             pc.certSha256 = certSha256;
             pc.tokenHashHex = tokenHashHex;
             saveClientConfig(freshCfg);
+            finish({ paired: true, computers: computerCards(freshCfg.computers) });
+            return;
           }
         }
-        finish({ paired: Boolean(json.paired), hostname: json.hostname || host, error: json.error || '' });
+        finish({ paired: false, error: json.error || 'Pairing could not be completed.' });
       }
     });
 
-    sock.on('data', (chunk) => acc.push(chunk));
     sock.on('error', (err) => finish({ paired: false, error: err.message }));
+    sock.once('close', () => finish({ paired: false, error: 'The PC closed the pairing request.' }));
 
-    return { pin, host };
+    return { pin };
   });
 
-  ipcMain.handle('client:cancel-pair', () => {
-    if (pairSocket) {
-      try {
-        pairSocket.destroy();
-      } catch {}
-      pairSocket = null;
-    }
-    return { ok: true };
-  });
+  ipcMain.handle('client:cancel-pair', cancelPairing);
 
   connectControlSession = async (address) => {
-    await closeControlSession();
-
     const cfg = loadClientConfig();
-    const pc = cfg.computers.find((c) => c.address.toLowerCase() === String(address).toLowerCase());
-    const expectedCertSha = pc ? String(pc.certSha256 || '').toLowerCase() : '';
+    const pc = cfg.computers.find(c => c.address === address);
+    if (!pc) throw new Error('This PC is no longer saved.');
+    const expectedCertSha = String(pc.certSha256 || '').toLowerCase();
     const { host, port } = parseHostPort(address);
 
     return new Promise((resolve, reject) => {
-      let authResolved = false;
+      let connected = false, disconnectReason;
 
       const sock = tls.connect({ host, port, rejectUnauthorized: false }, () => {
         sock.setNoDelay(true);
@@ -916,22 +827,15 @@ function registerIpcHandlers() {
       });
       sessionSocket = sock;
       sessionAddress = address;
+      // A stalled control handshake must not leave Back and future Connect attempts queued forever.
+      const deadline = setTimeout(() => sock.destroy(new Error('The PC did not finish connecting.')), 10000);
 
-      const acc = new FrameAccumulator((json, binBuffer) => {
+      receiveFrames(sock, (json, binBuffer) => {
+        if (sessionSocket !== sock) return;
         if (json.type === 'hello') {
-          const peerCert = sock.getPeerCertificate();
-          const actualFp =
-            peerCert && peerCert.fingerprint256
-              ? peerCert.fingerprint256.replace(/:/g, '').toLowerCase()
-              : String(json.certSha256 || '').toLowerCase();
-
-          if (expectedCertSha && actualFp && expectedCertSha !== actualFp) {
-            sock.destroy();
-            if (!authResolved) {
-              authResolved = true;
-              reject(new Error('Host TLS certificate changed. Remove and re-pair this PC.'));
-            }
-            return;
+          const actualFp = peerFingerprint(sock);
+          if (!actualFp || (expectedCertSha && expectedCertSha !== actualFp)) {
+            throw new Error('Host TLS certificate changed. Remove and re-pair this PC.');
           }
 
           // PCs paired before per-PC secrets keep the old shared one until they are paired again.
@@ -947,31 +851,23 @@ function registerIpcHandlers() {
           return;
         }
 
-        if (json.type === 'auth_error') {
-          sock.destroy();
-          if (!authResolved) {
-            authResolved = true;
-            reject(new Error(json.error || 'Authentication failed.'));
-          }
-          return;
-        }
+        if (json.type === 'auth_error') throw new Error(json.error || 'Authentication failed.');
 
         if (json.type === 'auth_ok') {
-          if (pc) {
+          clearTimeout(deadline);
+          if (Array.isArray(json.monitors)) {
             const latest = loadClientConfig();
             const entry = latest.computers.find(c => c.address === pc.address && c.tokenHashHex === pc.tokenHashHex);
-            if (entry) {
-              entry.monitors = json.monitors || [];
+            if (entry && JSON.stringify(entry.monitors) !== JSON.stringify(json.monitors)) {
+              entry.monitors = json.monitors;
               saveClientConfig(latest);
             }
           }
-          if (!authResolved) {
-            authResolved = true;
-            resolve({
-              videoAvailable: process.platform === 'darwin' && Boolean(pc?.video?.host),
-              hostname: json.hostname || host
-            });
-          }
+          connected = true;
+          resolve({
+            videoAvailable: process.platform === 'darwin' && Boolean(pc.video?.host),
+            hostname: json.hostname || host
+          });
           // Let this paired PC accept this computer's SSH key. Orbit's administrator service adds it.
           const sshKey = readSshPublicKey();
           if (sshKey) writeProtocolFrame(sock, { type: 'ssh_key', key: sshKey });
@@ -980,48 +876,40 @@ function registerIpcHandlers() {
 
         if (!mainWindow || mainWindow.isDestroyed()) return;
 
-        if (json.type === 'clipboard_data') {
-          if (json.text) clipboard.writeText(json.text);
-          mainWindow.webContents.send('client:event', json);
-          return;
-        }
-
         if (json.type === 'fs_download_result' && json.ok) {
-          const downloadsDir = app.getPath('downloads');
-          const outPath = path.join(downloadsDir, path.basename(json.name || 'downloaded-file'));
-          fs.writeFileSync(outPath, binBuffer);
-          mainWindow.webContents.send('client:event', {
-            type: 'download_saved',
-            path: outPath
-          });
+          const outPath = path.join(app.getPath('downloads'), path.basename(json.name || 'downloaded-file'));
+          const report = result => {
+            if (sessionSocket === sock && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('client:event', result);
+          };
+          // Never replace an unrelated file already in Downloads.
+          fs.promises.writeFile(outPath, binBuffer, { flag: 'wx' }).then(
+            () => report({ type: 'download_saved', path: outPath }),
+            error => report({ type: 'error', error: error.code === 'EEXIST' ? 'A file with that name already exists in Downloads.' : error.message })
+          );
           return;
         }
 
         mainWindow.webContents.send('client:event', json);
       });
 
-      sock.on('data', (chunk) => acc.push(chunk));
-      sock.on('error', (err) => {
-        if (!authResolved) {
-          authResolved = true;
-          reject(err);
-        } else if (!videoSession && sessionSocket === sock && mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('client:disconnected', { reason: err.message });
-        }
-      });
+      sock.on('error', error => { disconnectReason = error; });
       sock.on('close', () => {
-        const currentSession = sessionSocket === sock;
-        if (currentSession) sessionSocket = null;
-        if(!authResolved){authResolved=true;reject(new Error('PC connection closed before authentication.'));}
-        if(videoSession)return;
-        if (currentSession && mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('client:disconnected', { reason: 'Connection closed' });
+        clearTimeout(deadline);
+        if (!connected) reject(disconnectReason || new Error('PC connection closed before authentication.'));
+        if (sessionSocket !== sock) return;
+        sessionSocket = null;
+        if (videoSession) return;
+        sessionAddress = null;
+        if (connected && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('client:disconnected', { reason: disconnectReason?.message || 'Connection closed' });
         }
       });
     });
   };
 
   ipcMain.handle('client:connect', (_event, { address }) => queueVideoOperation(async () => {
+    if (updateInstalling) throw new Error('Orbit is installing an update. Reopen after it finishes.');
+    updateCheck?.abort();
     await closeRemoteSession();
     const pc = loadClientConfig().computers.find(pc => pc.address === address);
     if (!pc) throw new Error('This PC is no longer saved.');
@@ -1030,9 +918,7 @@ function registerIpcHandlers() {
       return { hostname: pc.name, videoAvailable: true };
     }
     // The control connection also populates the display cache for Two Mac Spaces.
-    const result = await connectControlSession(address);
-    if (result.videoAvailable) await closeControlSession();
-    return result;
+    return connectControlSession(address);
   }));
 
   ipcMain.handle('client:disconnect', () => queueVideoOperation(async () => {
@@ -1058,12 +944,7 @@ function registerIpcHandlers() {
     if (!video && !(options.singleWindow && pc.paired)) {
       throw new Error('Pair this PC in Moonlight before opening its desktop.');
     }
-    if (typeof options.quality === 'string' && Object.hasOwn(QUALITY_KBPS, options.quality) && options.quality !== cfg.qualityMode) {
-      cfg.qualityMode = options.quality;
-      saveClientConfig(cfg);
-    }
-    const bitrate = QUALITY_KBPS[cfg.qualityMode];
-    const profile = macProfile(video || { host: parseHostPort(pc.address).host }, cfg.macStream, cfg.qualityMode, bitrate);
+    const profile = macProfile(video || { host: parseHostPort(pc.address).host }, cfg.macStream, cfg.qualityMode);
     let current;
     if (profile.windowMode === 'spaces' && !options.singleWindow) {
       const identityPath = path.join(app.getPath('userData'), 'video-identity.json');
@@ -1095,14 +976,7 @@ function registerIpcHandlers() {
     }
     catch (error) { await current.stop(); if(videoSession === current) videoSession = null; throw error; }
   }));
-  ipcMain.handle('client:tab', async (_event, tab) => {
-    if (!sessionAddress) return;
-    if (tab !== 'desktop') return ensureControlSession();
-    if (videoSession) {
-      if (controlConnecting) await controlConnecting;
-      await closeControlSession();
-    }
-  });
+  ipcMain.handle('client:ensure-control', ensureControlSession);
   ipcMain.on('space:command', (event, action, epoch, data) => {
     if (videoSession instanceof SpaceSession) videoSession.handle(event.sender, action, epoch, data);
   });
@@ -1119,8 +993,8 @@ function registerIpcHandlers() {
   });
   // Only the focused Space or the Moonlight app handles desktop input.
   const controlCommands = new Set([
-    'sas', 'exec_cmd', 'fs_list', 'fs_download', 'fs_delete', 'proc_list',
-    'proc_kill', 'sys_power', 'clipboard_get'
+    'sas', 'exec_cmd', 'fs_list', 'fs_download', 'proc_list',
+    'proc_kill', 'sys_power'
   ]);
   ipcMain.on('client:send', async (_event, payload) => {
     if (!controlCommands.has(payload?.type) || !sessionAddress) return;
@@ -1136,16 +1010,17 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('client:sync-clipboard-to-pc', async () => {
+    const address = sessionAddress;
     await ensureControlSession();
     const text = clipboard.readText();
-    if (text && sessionSocket && !sessionSocket.destroyed) {
-      writeProtocolFrame(sessionSocket, { type: 'clipboard_set', text });
-    }
+    if (!text || sessionAddress !== address || !sessionSocket || sessionSocket.destroyed) return { ok: false };
+    writeProtocolFrame(sessionSocket, { type: 'clipboard_set', text });
     return { ok: true };
   });
 
   ipcMain.handle('client:upload-file-dialog', async (_event, { remoteDir }) => {
-    if (!sessionSocket || sessionSocket.destroyed || !remoteDir) return { ok: false };
+    const sock = sessionSocket;
+    if (!sock || sock.destroyed || !remoteDir) return { ok: false };
     const result = await dialog.showOpenDialog(mainWindow, {
       title: 'Select File to Upload to Windows PC',
       properties: ['openFile']
@@ -1153,10 +1028,14 @@ function registerIpcHandlers() {
     if (result.canceled || !result.filePaths.length) return { ok: false };
 
     const localFile = result.filePaths[0];
-    const bytes = fs.readFileSync(localFile);
+    if ((await fs.promises.stat(localFile)).size > MAX_BINARY_BYTES) {
+      throw new Error(`The PC accepts uploads up to ${MAX_BINARY_BYTES / 1024 / 1024} MiB.`);
+    }
+    const bytes = await fs.promises.readFile(localFile);
+    if (sock !== sessionSocket || sock.destroyed) return { ok: false };
     const sep = remoteDir.endsWith('\\') ? '' : '\\';
     const destPath = `${remoteDir}${sep}${path.basename(localFile)}`;
-    writeProtocolFrame(sessionSocket, { type: 'fs_upload', path: destPath }, bytes);
+    writeProtocolFrame(sock, { type: 'fs_upload', path: destPath }, bytes);
     return { ok: true, name: path.basename(localFile) };
   });
 
@@ -1191,7 +1070,7 @@ function registerIpcHandlers() {
 const updater = require('./updater');
 // Written by CI. A packaged build without it predates this updater, so it counts as build 0 and updates.
 const BUILD = (() => { try { return require('./build-info.json'); } catch { return { run: 0, commit: 'unknown' }; } })();
-let updateChecking = false;
+let updateCheck = null;
 let updateInstalling = false;
 let pendingUpdate = null;
 
@@ -1206,23 +1085,26 @@ function inRemoteSession() {
 async function checkForUpdates(manual) {
   if (!app.isPackaged) return { message: manual ? 'Updates are off when Orbit runs from source.' : '' };
   if (pendingUpdate) {
+    const run = pendingUpdate.run;
     void installPendingUpdate();
-    return { commit: BUILD.commit, message: `Build ${pendingUpdate.run} is ready and installs when you disconnect.` };
+    return { commit: BUILD.commit, message: `Build ${run} is ready and installs when you disconnect.` };
   }
-  if (updateChecking) return { commit: BUILD.commit, message: manual ? 'Already checking for updates.' : '' };
-  updateChecking = true;
+  if (inRemoteSession()) return { message: manual ? 'Disconnect before checking for updates.' : '' };
+  if (updateCheck) return { commit: BUILD.commit, message: manual ? 'Already checking for updates.' : '' };
+  updateCheck = new AbortController();
   try {
-    const token = await updater.githubToken();
-    if (!token) return { commit: BUILD.commit, message: manual ? 'Sign in to GitHub on this computer (gh auth login) to get updates.' : '' };
-    const found = await updater.downloadNewerBuild({ build: BUILD, platform: process.platform, token, dir: path.join(app.getPath('userData'), 'updates') });
+    const found = await updater.downloadNewerBuild({
+      build: BUILD, platform: process.platform, dir: path.join(app.getPath('userData'), 'updates'),
+      signal: updateCheck.signal
+    });
     if (!found) return { commit: BUILD.commit, message: manual ? `Orbit is up to date (build ${BUILD.run}).` : '' };
     pendingUpdate = found;
     void installPendingUpdate();
-    return { commit: BUILD.commit, message: inRemoteSession() ? `Build ${found.run} is ready and installs when you disconnect.` : `Installing build ${found.run}â€¦` };
+    return { commit: BUILD.commit, message: inRemoteSession() ? `Build ${found.run} is ready and installs when you disconnect.` : `Installing build ${found.run}…` };
   } catch (error) {
     return { commit: BUILD.commit, message: manual ? `Couldn't check for updates: ${error.message}` : '' };
   } finally {
-    updateChecking = false;
+    updateCheck = null;
   }
 }
 
@@ -1230,7 +1112,7 @@ async function checkForUpdates(manual) {
 async function installPendingUpdate() {
   if (!pendingUpdate || updateInstalling || inRemoteSession()) return;
   updateInstalling = true;
-  sendUpdateEvent({ status: 'installing', message: `Installing Orbit build ${pendingUpdate.run}â€¦` });
+  sendUpdateEvent({ status: 'installing', message: `Installing Orbit build ${pendingUpdate.run}…` });
   try {
     if (process.platform === 'darwin') {
       await updater.installMac(pendingUpdate.file, path.resolve(process.execPath, '../../..'));
@@ -1287,24 +1169,33 @@ function createWindow() {
       mainWindow.hide();
     }
   });
-  mainWindow.loadFile(path.join(__dirname, 'index.html'));
-
+  const loaded = mainWindow.loadFile(path.join(__dirname, 'index.html'));
   if (isSmokeTest) {
-    mainWindow.webContents.once('did-finish-load', () => {
-      setTimeout(async () => {
-        if (process.argv.includes('--open-settings')) {
-          await mainWindow.webContents.executeJavaScript('document.getElementById("checkUpdatesCircleBtn")?.click()');
-          await new Promise((r) => setTimeout(r, 320));
+    // Exercise the real renderer and preload. Loading static HTML alone used to pass.
+    const timeout = setTimeout(() => {
+      console.error('Manager did not finish loading settings');
+      app.exit(1);
+    }, 10000);
+    loaded.then(() => mainWindow.webContents.executeJavaScript(`
+      (async () => {
+        while (!document.querySelector('#settingsQualitySegment .seg-btn.active')) {
+          await new Promise(resolve => requestAnimationFrame(resolve));
         }
-        const snapArg = process.argv.find((a) => a.startsWith('--capture-ui='));
-        if (snapArg) {
-          const outPath = snapArg.slice('--capture-ui='.length);
-          const img = await mainWindow.webContents.capturePage();
-          fs.writeFileSync(outPath, img.toPNG());
+        document.getElementById('checkUpdatesCircleBtn').click();
+        if (document.getElementById('settingsPopover').classList.contains('hidden') ||
+            !document.querySelector('#streamSize option[value="720p60"]')) throw Error('Missing stream settings');
+        if (performance.getEntriesByType('resource').some(r => r.name.startsWith('http'))) {
+          throw Error('Manager loading depends on a web resource');
         }
-        console.log('PASS: Orbit Electron app loaded and verified.');
-        app.exit(0);
-      }, 1000);
+        return Math.round(performance.now());
+      })()
+    `)).then(elapsed => {
+      clearTimeout(timeout);
+      console.log(`PASS: Manager opened Settings with local assets in ${elapsed} ms from page navigation.`);
+      app.exit(0);
+    }).catch(error => {
+      console.error(error);
+      app.exit(1);
     });
   }
 }
@@ -1313,7 +1204,9 @@ app.whenReady().then(async () => {
   registerIpcHandlers();
   createWindow();
   if (isWindows && !isSmokeTest) {
-    startLocalWindowsEngineIfNeeded();
+    startingHost = startLocalWindowsEngineIfNeeded()
+      .catch(error => console.warn('Host startup failed:', error.message))
+      .finally(() => { startingHost = null; });
   }
   startUpdateChecks();
 

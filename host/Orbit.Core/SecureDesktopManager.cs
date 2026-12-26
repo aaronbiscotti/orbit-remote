@@ -86,16 +86,6 @@ public static class SecureDesktopManager
         if (!OperatingSystem.IsWindows()) return false;
         try
         {
-            // Enable SoftwareSASGeneration policy when elevated/SYSTEM so SendSAS works on UAC and Lock screens.
-            if (CurrentPrivilegeTier() != PrivilegeTier.Standard)
-            {
-                try
-                {
-                    using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", writable: true);
-                    key?.SetValue("SoftwareSASGeneration", 3, RegistryValueKind.DWord);
-                }
-                catch { }
-            }
             SendSAS(false);
             return true;
         }
@@ -117,12 +107,6 @@ public static class SecureDesktopManager
             key?.SetValue("SoftwareSASGeneration", 3, RegistryValueKind.DWord);
         }
         catch { }
-    }
-
-    public static uint ActiveConsoleSessionId()
-    {
-        if (!OperatingSystem.IsWindows()) return 0;
-        return WTSGetActiveConsoleSessionId();
     }
 
     /// <summary>
@@ -313,17 +297,6 @@ public static class NativeWindowsService
     private static ServiceCtrlHandlerEx? ctrlHandlerDelegate;
     private static CancellationTokenSource? stopCts;
     private static Func<CancellationToken, Task>? workerFactory;
-
-    public static bool IsServiceInstalled()
-    {
-        if (!OperatingSystem.IsWindows()) return false;
-        try
-        {
-            using var key = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{ServiceName}");
-            return key != null;
-        }
-        catch { return false; }
-    }
 
     public static void Run(Func<CancellationToken, Task> backgroundWorker)
     {

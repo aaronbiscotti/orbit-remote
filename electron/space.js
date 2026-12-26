@@ -23,12 +23,11 @@ orbit.onInit(settings => {
     error(text) { message.textContent = text; },
     stats(data) {
       stats.textContent = [
-        `Monitor ${number}`, `${data.renderedFps} fps`, `${data.networkMs} ms RTT`,
-        `${data.jitterMs} ms jitter`, data.hostMs && `${data.hostMs} ms host`, `${data.decodeMs} ms decode`
+        `Monitor ${number}`, `${data.renderedFps} fps`, `${data.networkMs ?? '?'} ms RTT`,
+        `${data.jitterMs ?? '?'} ms jitter`, data.hostMs && `${data.hostMs} ms host`, `${data.decodeMs} ms decode`
       ].filter(Boolean).join('  ·  ');
     }
   }, settings.codec);
-  video.setVisible(false);
   message.textContent = 'Waiting for video…';
 });
 orbit.onCodec(codec => { video.selectedCodec = codec; });

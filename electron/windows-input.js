@@ -23,8 +23,6 @@ const CODE_TO_VK = {
   ArrowDown: 0x28,
   Insert: 0x2d,
   Delete: 0x2e,
-  MetaLeft: 0x11,
-  MetaRight: 0x11,
   F1: 0x70,
   F2: 0x71,
   F3: 0x72,

@@ -39,7 +39,10 @@ async function run() {
     transport.emit('status', { type: 'connected' });
     return { width: 128, height: 96, fps: 30, bitrate: 6000, codec: transport.profile.codec };
   };
-  transport.selectMonitor = index => { selected = index; console.log('select', index); };
+  transport.command = command => {
+    if (command === 'K 112 1 7') selected = 0;
+    if (command === 'K 113 1 7') selected = 1;
+  };
   const session = new SpaceSession({ BrowserWindow, transport, monitors: [{ Index: 0, Primary: true }, { Index: 1 }] });
   ipcMain.on('space:command', (event, ...args) => session.handle(event.sender, ...args));
   session.on('status', status => console.log('session', status));
@@ -66,8 +69,8 @@ async function run() {
       'Array.from(document.querySelector("canvas").getContext("2d").getImageData(32,32,1,1).data)');
     const active = win => session.active === win && win.isFocused() && session.live;
     await until(() => active(first), 'First monitor did not present video');
-    const red = await pixel(first);
-    assert.ok(red[0] > 200 && red[2] < 50, String(red));
+    const blue = await pixel(first); // Primary PC monitor maps to Sunshine F2.
+    assert.ok(blue[2] > 200 && blue[0] < 50, String(blue));
     const inputs = [];
     transport.input = event => inputs.push(event);
     // Exercise real Chromium pointer lock and the sandboxed input path without a PC.
@@ -95,12 +98,12 @@ async function run() {
       'window.dispatchEvent(new KeyboardEvent("keydown", {code:"Digit2", altKey:true}))');
     await until(() => active(second), 'Second monitor did not present video');
     assert.ok(inputs.some(p => p.vk === 65 && p.action === 'up'), 'Blur failed to release the key');
-    const blue = await pixel(second);
-    assert.ok(blue[2] > 200 && blue[0] < 50, String(blue));
-    assert.deepEqual(await pixel(first), red);
+    const red = await pixel(second);
+    assert.ok(red[0] > 200 && red[2] < 50, String(red));
+    assert.deepEqual(await pixel(first), blue);
     menu.items[0].click();
     await until(() => active(first), 'Returning to the first Space failed');
-    assert.deepEqual(await pixel(second), blue);
+    assert.deepEqual(await pixel(second), red);
     assert.equal(starts, 1);
     clearInterval(timer);
     second.close();

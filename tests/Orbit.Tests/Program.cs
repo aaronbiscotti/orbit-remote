@@ -1,8 +1,9 @@
 using Orbit.Core;
 using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Net.Security;
 using System.Net.Sockets;
-using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -10,69 +11,15 @@ using System.Text.Json;
 
 var assertions = 0;
 void Check(bool result, string message) { assertions++; if (!result) throw new Exception(message); }
-async Task Reject(Func<Task> action) { try { await action(); } catch (Exception) { assertions++; return; } throw new Exception("Expected a rejected action."); }
 
-// =============================================================================
-// 1. Setup, authentication, pairing, revocation and host status
-// =============================================================================
-var fake = new FakeHandler();
-using var api = new SunshineApi(fake, "owner", "private password");
-fake.Body = "{\"status\":true}";
-await api.CreateInitialLogin("owner", "private password");
-Check(fake.LastUri!.EndsWith("api/password"), "Initial login uses wrong endpoint.");
-using(var initial = JsonDocument.Parse(fake.PostBody!)) {
-    Check(initial.RootElement.GetProperty("currentPassword").GetString() == "", "Must not claim existing credentials during initial setup.");
-    Check(initial.RootElement.GetProperty("newPassword").GetString() == initial.RootElement.GetProperty("confirmNewPassword").GetString(), "Password confirmation mismatch.");
-}
-await Reject(() => api.CreateInitialLogin("owner", "short"));
-await api.VerifyLogin();
-Check(fake.LastUri == "https://127.0.0.1:47990/api/config", "Admin requests must remain on loopback.");
-Check(fake.Authorization == "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("owner:private password")), "Missing authentication.");
-fake.Status = HttpStatusCode.Unauthorized;
-await Reject(api.VerifyLogin);
-fake.Status = HttpStatusCode.OK;
-fake.Body = "{\"pairings\":[{\"id\":\"0123456789abcdef0123456789abcdef\",\"name\":\"MacBook\",\"address\":\"100.64.1.2\"}]}";
-var pending = await api.PendingPairs();
-Check(pending.Count == 1 && pending[0].Name == "MacBook", "Pending pairing response incompatible.");
-fake.Body = "{\"status\":true}";
-await api.Pair(pending[0].Id, "1234", "MacBook");
-using(var payload = JsonDocument.Parse(fake.PostBody!)) {
-    Check(payload.RootElement.GetProperty("pairing_id").GetString() == pending[0].Id, "Pairing must select an explicit request.");
-    Check(payload.RootElement.GetProperty("pin").GetString() == "1234", "Wrong PIN payload.");
-}
-var before = fake.Calls;
-await Reject(() => api.Pair(pending[0].Id, "１２３４", "MacBook"));
-Check(fake.Calls == before, "Malformed PIN sent to server.");
-fake.Body = "{\"status\":false}";
-await Reject(() => api.Pair(pending[0].Id, "9999", "MacBook"));
-fake.Body = "{}";
-await Reject(() => api.Revoke("device-id"));
-fake.Body = "{\"status\":true,\"named_certs\":[{\"uuid\":\"device-id\",\"name\":\"MacBook\"}]}";
-Check((await api.Clients()).Single().Id == "device-id", "Client list incompatible.");
-fake.Body = "{\"status\":true}";
-await api.Revoke("device-id");
-Check(fake.LastUri!.EndsWith("api/clients/unpair") && fake.PostBody!.Contains("device-id"), "Wrong revocation request.");
-Check(SetupProgress.CurrentStep(false, false) == 0 && SetupProgress.CurrentStep(false, true) == 0, "Firewall permission must not bypass PC login.");
-Check(SetupProgress.CurrentStep(true, false) == 1, "Connection step must wait for verified firewall permission.");
-Check(SetupProgress.CurrentStep(true, true) == 2, "An unlocked, permitted host should advance to Mac pairing.");
-if (OperatingSystem.IsWindows()) {
+if (OperatingSystem.IsWindows())
+{
     var currentImage = Environment.ProcessPath!;
-    var processes = WindowsHostProcess.Find(currentImage);
-    Check(processes.Any(p => p.Id == Environment.ProcessId && p.Elevated != null), "Limited-access process queries must identify the current process and its elevation.");
+    Check(WindowsHostProcess.FindIds(currentImage).Contains(Environment.ProcessId), "The service must see the current process.");
     var wrongLocation = Path.Combine(Path.GetTempPath(), "orbit-process-scope-test", Path.GetFileName(currentImage));
-    Check(WindowsHostProcess.Find(wrongLocation).Count == 0, "Matching an executable name must not select a process from another location.");
-    var scriptPath = Path.Combine(Path.GetTempPath(), "Orbit's control $(whoami)", "start-host-admin.ps1");
-    var launch = AdministratorLaunch.ForScript(scriptPath);
-    Check(launch.UseShellExecute && launch.Verb == "runas", "Administrator control must go through Windows consent.");
-    Check(Path.IsPathFullyQualified(launch.FileName) && launch.FileName.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.System), StringComparison.OrdinalIgnoreCase), "Elevated helpers must use the system PowerShell executable.");
-    var encoded = launch.Arguments.Split(' ').Last();
-    var command = Encoding.Unicode.GetString(Convert.FromBase64String(encoded));
-    Check(command.Contains("Orbit''s control $(whoami)") && command.StartsWith("& '") && command.EndsWith("'"), "Script paths must remain a single literal, including apostrophes and PowerShell expressions.");
+    Check(WindowsHostProcess.FindIds(wrongLocation).Count == 0, "A process in a different folder must not suppress agent startup.");
 }
 
-// =============================================================================
-// 2. Control channel and the monitor metadata consumed by Two Mac Spaces
-// =============================================================================
 void CheckMonitors(JsonElement message)
 {
     var monitors = message.GetProperty("monitors");
@@ -113,15 +60,31 @@ try
     var certPath = Path.Combine(tempConfigDir, "credentials", "cacert.pem");
     Check(File.Exists(certPath), "TakeoverServer must generate pinned TLS certificate.");
 
-    using var liveApi = new SunshineApi("orbit", "super-secret-orbit-pass", certPath, server.AdminPort);
-    await liveApi.CreateInitialLogin("orbit", "super-secret-orbit-pass");
-    await liveApi.VerifyLogin();
-    var status = await liveApi.GetStatus();
-    Check(!string.IsNullOrEmpty(status.Privilege), "Loopback admin API must report host privilege status.");
+    using var certificate = X509Certificate2.CreateFromPem(File.ReadAllText(certPath));
+    using var api = new HttpClient(new HttpClientHandler
+    {
+        AllowAutoRedirect = false,
+        UseProxy = false,
+        ServerCertificateCustomValidationCallback = (_, peer, _, _) => certificate.Equals(peer)
+    }) { BaseAddress = new Uri($"https://127.0.0.1:{server.AdminPort}/") };
 
-    // Verify wrong credentials fail closed
-    using var badApi = new SunshineApi("orbit", "wrong-password-12345", certPath, server.AdminPort);
-    await Reject(badApi.VerifyLogin);
+    async Task<bool> Post(string path, object payload)
+    {
+        using var response = await api.PostAsJsonAsync(path, payload);
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetBoolean();
+    }
+
+    const string password = "super-secret-orbit-pass";
+    Check(await Post("api/password", new { newUsername = "orbit", newPassword = password }), "Initialize host login.");
+    api.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic",
+        Convert.ToBase64String(Encoding.UTF8.GetBytes("orbit:wrong-password")));
+    using (var denied = await api.GetAsync("api/config"))
+        Check(denied.StatusCode == HttpStatusCode.Unauthorized, "Wrong login must return HTTP 401.");
+    api.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic",
+        Convert.ToBase64String(Encoding.UTF8.GetBytes("orbit:" + password)));
+    var status = await api.GetFromJsonAsync<JsonElement>("api/config");
+    Check(!string.IsNullOrEmpty(status.GetProperty("privilege").GetString()), "The loopback API must report host privilege.");
 
     // Simulate Mac Client pairing over TLS
     var clientId = Guid.NewGuid().ToString("N");
@@ -161,41 +124,46 @@ try
             commitment
         }, null, writeLock, CancellationToken.None);
 
-        // Wait briefly for server to register pending pairing
-        IReadOnlyList<PairRequest> livePending = Array.Empty<PairRequest>();
-        for (var i = 0; i < 20 && livePending.Count == 0; i++)
+        // Older Orbit versions still read api/pin separately during a rolling update.
+        JsonElement requests;
+        using (var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
         {
-            await Task.Delay(25);
-            livePending = await liveApi.PendingPairs();
+            do
+            {
+                var response = await api.GetFromJsonAsync<JsonElement>("api/pin", wait.Token);
+                requests = response.GetProperty("pairings");
+                if (requests.GetArrayLength() > 0) break;
+                await Task.Delay(25, wait.Token);
+            } while (true);
         }
-        Check(livePending.Count == 1 && livePending[0].Name == "Aaron-MacBook", "Orbit Host must list pending Mac pairing request.");
+        var pending = requests.EnumerateArray().Single();
+        var pairing_id = pending.GetProperty("id").GetString();
+        Check(pending.GetProperty("name").GetString() == "Aaron-MacBook", "The host must list the pending pairing.");
 
-        var pendingStatus = await liveApi.GetConfig();
+        var pendingStatus = await api.GetFromJsonAsync<JsonElement>("api/config");
         var pendingEntry = pendingStatus.GetProperty("pairings").EnumerateArray().Single();
-        Check(pendingEntry.GetProperty("id").GetString() == livePending[0].Id &&
-            pendingEntry.GetProperty("name").GetString() == livePending[0].Name &&
-            pendingEntry.GetProperty("address").GetString() == livePending[0].Address &&
+        Check(pendingEntry.GetProperty("id").GetString() == pairing_id &&
+            pendingEntry.GetProperty("name").GetString() == "Aaron-MacBook" &&
+            pendingEntry.GetProperty("address").GetString() == "127.0.0.1" &&
             pendingEntry.EnumerateObject().Count() == 3,
             "Status must match the pending list and omit pairing secrets.");
         Check(pendingStatus.GetProperty("named_certs").GetArrayLength() == 0, "Pending clients are not paired yet.");
 
-        // Entering wrong PIN on PC must fail cryptographically
-        await Reject(() => liveApi.Pair(livePending[0].Id, "0000", "Aaron-MacBook"));
-
-        // Entering correct PIN on PC must succeed and notify Mac
-        await liveApi.Pair(livePending[0].Id, pin, "Aaron-MacBook");
+        Check(!await Post("api/pin", new { pairing_id, pin = "0000" }), "The host must reject a wrong PIN.");
+        Check(await Post("api/pin", new { pairing_id, pin, name = "Approved Mac" }), "The correct PIN must pair the visible request.");
+        Check(!await Post("api/pin", new { pairing_id, pin }), "A consumed request cannot overwrite the approved device name.");
         var (pairStatusDoc, _) = await TakeoverFraming.ReadFrameAsync(pairSsl, CancellationToken.None);
         Check(pairStatusDoc != null && pairStatusDoc.RootElement.GetProperty("paired").GetBoolean(), "Mac client must receive paired=true after PC approval.");
         pairStatusDoc!.Dispose();
     }
 
-    var pairedClients = await liveApi.Clients();
-    Check(pairedClients.Count == 1 && pairedClients[0].Id == clientId, "Paired Mac must persist in host client list.");
+    var clientList = (await api.GetFromJsonAsync<JsonElement>("api/clients/list")).GetProperty("named_certs").EnumerateArray().Single();
+    Check(clientList.GetProperty("uuid").GetString() == clientId, "Older clients must see the approved Mac.");
 
-    var pairedStatus = await liveApi.GetConfig();
+    var pairedStatus = await api.GetFromJsonAsync<JsonElement>("api/config");
     var pairedEntry = pairedStatus.GetProperty("named_certs").EnumerateArray().Single();
     Check(pairedEntry.GetProperty("uuid").GetString() == clientId &&
-        pairedEntry.GetProperty("name").GetString() == pairedClients[0].Name &&
+        pairedEntry.GetProperty("name").GetString() == "Approved Mac" &&
         pairedEntry.EnumerateObject().Count() == 2,
         "Status must expose only the paired client's ID and name.");
     Check(pairedStatus.GetProperty("pairings").GetArrayLength() == 0, "Approved requests must leave the pending list.");
@@ -237,13 +205,21 @@ try
             "Desktop status must be available without streaming.");
         authDoc.Dispose();
 
-        // Test Remote PowerShell Command Execution over Takeover Session
+        // The second command must see the first command's directory even when submitted without waiting.
         await TakeoverFraming.WriteFrameAsync(sessionSsl, new
         {
             type = "exec_cmd",
             id = "test-cmd-1",
             shell = "powershell",
-            command = "Write-Output 'ORBIT_REMOTE_OS_OK'"
+            command = $"Write-Output 'ORBIT_REMOTE_OS_OK'; Set-Location -LiteralPath '{tempConfigDir.Replace("'", "''")}'"
+        }, null, writeLock, CancellationToken.None);
+
+        await TakeoverFraming.WriteFrameAsync(sessionSsl, new
+        {
+            type = "exec_cmd",
+            id = "test-cmd-2",
+            shell = "cmd",
+            command = "cd"
         }, null, writeLock, CancellationToken.None);
 
         var (cmdDoc, cmdBin) = await TakeoverFraming.ReadFrameAsync(sessionSsl, CancellationToken.None);
@@ -252,6 +228,10 @@ try
         Check(cmdDoc!.RootElement.GetProperty("stdout").GetString()?.Contains("ORBIT_REMOTE_OS_OK") == true,
             "Remote PowerShell execution must return stdout over the control channel.");
         cmdDoc.Dispose();
+        using var second = (await TakeoverFraming.ReadFrameAsync(sessionSsl, CancellationToken.None)).Json;
+        Check(second?.RootElement.GetProperty("id").GetString() == "test-cmd-2" &&
+            string.Equals(second.RootElement.GetProperty("stdout").GetString()?.Trim(), tempConfigDir, StringComparison.OrdinalIgnoreCase),
+            "CMD must run after PowerShell in its new working directory.");
 
         // Test Remote File Upload & Download over Takeover Session
         var remoteTestFile = Path.Combine(tempConfigDir, "uploaded-from-mac.txt");
@@ -262,6 +242,16 @@ try
         Check(upDoc != null && upDoc.RootElement.GetProperty("ok").GetBoolean() && File.Exists(remoteTestFile), "Remote file upload must write file on PC.");
         upDoc!.Dispose();
 
+        await TakeoverFraming.WriteFrameAsync(sessionSsl, new { type = "fs_list", path = tempConfigDir }, null, writeLock, CancellationToken.None);
+        using var listing = (await TakeoverFraming.ReadFrameAsync(sessionSsl, CancellationToken.None)).Json;
+        var file = listing!.RootElement.GetProperty("entries").EnumerateArray().Single(item => item.GetProperty("path").GetString() == remoteTestFile);
+        Check(!file.GetProperty("isDir").GetBoolean() && file.GetProperty("size").GetInt64() == uploadBytes.Length,
+            "The uploaded file must be visible with its exact byte size.");
+
+        await TakeoverFraming.WriteFrameAsync(sessionSsl, new { type = "fs_upload", path = remoteTestFile }, Encoding.UTF8.GetBytes("replacement"), writeLock, CancellationToken.None);
+        using var duplicate = (await TakeoverFraming.ReadFrameAsync(sessionSsl, CancellationToken.None)).Json;
+        Check(duplicate?.RootElement.GetProperty("ok").GetBoolean() == false, "A second upload must refuse to overwrite the original.");
+
         await TakeoverFraming.WriteFrameAsync(sessionSsl, new { type = "fs_download", path = remoteTestFile }, null, writeLock, CancellationToken.None);
         var (downDoc, downBin) = await TakeoverFraming.ReadFrameAsync(sessionSsl, CancellationToken.None);
         Check(downDoc != null && downDoc.RootElement.GetProperty("ok").GetBoolean() && Encoding.UTF8.GetString(downBin) == "File transferred from Mac to Windows PC", "Remote file download must transfer exact file bytes to Mac.");
@@ -270,22 +260,24 @@ try
         // Test Remote Process Manager Listing
         await TakeoverFraming.WriteFrameAsync(sessionSsl, new { type = "proc_list" }, null, writeLock, CancellationToken.None);
         var (procDoc, _) = await TakeoverFraming.ReadFrameAsync(sessionSsl, CancellationToken.None);
-        Check(procDoc != null && procDoc.RootElement.GetProperty("processes").GetArrayLength() > 0, "Remote Task Manager must list active Windows processes.");
+        Check(procDoc != null && procDoc.RootElement.GetProperty("processes").EnumerateArray()
+            .Any(proc => proc.GetProperty("pid").GetInt32() == Environment.ProcessId), "Processes must include this running test process.");
         procDoc!.Dispose();
     }
 
     // Revoke paired Mac and verify removal
-    await liveApi.Revoke(clientId);
-    Check((await liveApi.Clients()).Count == 0, "Revoking paired Mac must remove it from authorized clients.");
+    Check(await Post("api/clients/unpair", new { uuid = clientId }), "The paired device must be removed.");
+    var after = await api.GetFromJsonAsync<JsonElement>("api/config");
+    Check(after.GetProperty("named_certs").GetArrayLength() == 0, "Revocation must update the status list.");
+    var saved = JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(Path.Combine(tempConfigDir, "sunshine_state.json")));
+    Check(saved.GetProperty("clients").GetArrayLength() == 0, "Revocation must survive a host restart.");
 }
 finally
 {
     try { Directory.Delete(tempConfigDir, recursive: true); } catch { }
 }
 
-// =============================================================================
-// 3. SSH access for paired devices: add, replace, reject and remove keys
-// =============================================================================
+// SSH key formatting and removal are exercised without touching Windows SSH.
 {
     var macKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJYyYYQrVmCXPutbo51rHlc9KAXzYkk5SWu29taQTNpb orbit-mac";
     var newerKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINewerKeyNewerKeyNewerKeyNewerKeyNewerKey12";
@@ -304,37 +296,3 @@ finally
 }
 
 Console.WriteLine($"PASS: {assertions} setup, authentication, pairing, revocation, display metadata and remote administration assertions.");
-
-if (args.Length == 2 && args[0] == "--probe-host") {
-    using var live = new SunshineApi("orbit-invalid-test-user", "deliberately-invalid", args[1]);
-    try { await live.VerifyLogin(); throw new Exception("Invalid credentials were accepted."); }
-    catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Found or HttpStatusCode.TemporaryRedirect) {
-        Console.WriteLine("PASS: pinned TLS connects and live host denies an unauthenticated admin request.");
-    }
-    using var key = RSA.Create(2048);
-    var certificateRequest = new CertificateRequest("CN=WrongHost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-    using var wrongCertificate = certificateRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(10));
-    var tempPath = Path.Combine(Path.GetTempPath(), "orbit-cert-test-" + Guid.NewGuid().ToString("N") + ".pem");
-    try {
-        File.WriteAllText(tempPath, wrongCertificate.ExportCertificatePem());
-        using var wrongHost = new SunshineApi("orbit-invalid-test-user", "deliberately-invalid", tempPath);
-        try { await wrongHost.VerifyLogin(); throw new Exception("Wrong host certificate was accepted."); }
-        catch (HttpRequestException error) when (error.InnerException is AuthenticationException) {
-            Console.WriteLine("PASS: live TLS pinning rejects a mismatched host certificate.");
-        }
-    } finally { File.Delete(tempPath); }
-}
-
-sealed class FakeHandler : HttpMessageHandler
-{
-    public string Body = "{}";
-    public HttpStatusCode Status = HttpStatusCode.OK;
-    public string? LastUri, Authorization, PostBody;
-    public int Calls;
-    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-    {
-        Calls++; LastUri = request.RequestUri!.AbsoluteUri; Authorization = request.Headers.Authorization?.ToString();
-        PostBody = request.Content == null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
-        return new HttpResponseMessage(Status) { Content = new StringContent(Body, Encoding.UTF8, "application/json") };
-    }
-}

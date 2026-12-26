@@ -6,14 +6,15 @@ const { NativeVideoSession, streamArgs, macPreferences, macProfile } = require('
 const quiet = async () => ''; // never touch the real Moonlight preferences in tests
 
 test('Mac window and video choices reach Moonlight while system shortcuts stay local in a window', () => {
-  for (const [streamSize, resolution, rate] of [
+  for (const [streamSize, resolution, rate, quality = 'crisp', kbps = '40000'] of [
+    ['720p60', '1280x720', '60', 'low', '4000'],
     ['1080p60', '1920x1080', '60'], ['1080p120', '1920x1080', '120'],
     ['1440p60', '2560x1440', '60'], ['1440p120', '2560x1440', '120']
   ]) {
     const opts = { windowMode: 'windowed', streamSize, crispRate: '40000' };
-    const args = streamArgs(macProfile({host: 'example.test'}, opts, 'crisp', 25000));
+    const args = streamArgs(macProfile({host: 'example.test'}, opts, quality));
     for (const [name, expected] of Object.entries({
-      '--resolution': resolution, '--fps': rate, '--bitrate': '40000',
+      '--resolution': resolution, '--fps': rate, '--bitrate': kbps,
       '--display-mode': 'windowed', '--capture-system-keys': 'fullscreen'
     })) {
       assert.equal(args[args.indexOf(name) + 1], expected);
@@ -26,15 +27,16 @@ test('Mac defaults preserve the paired rate, reject unknown choices and leave lo
   const video = Object.freeze({host: 'example.test', fps: 90});
   const invalid = {streamSize: '4k', windowMode: 'borderless', crispRate: '99999', host: 'other.test'};
   assert.deepEqual(macPreferences(invalid), macPreferences());
-  const defaults = macProfile(video, invalid, 'crisp', 25000);
+  assert.equal(macProfile({ fps: 144 }, { windowMode: 'spaces' }, 'low').fps, 144);
+  const defaults = macProfile(video, invalid, 'crisp');
   assert.deepEqual(defaults, { ...video, width: 1920, height: 1080, windowMode: 'fullscreen', systemKeys: 'fullscreen', bitrate: 25000 });
   for (const [quality, bitrate] of [['balanced', 12000], ['low', 6000]]) {
-    assert.equal(macProfile(video, {crispRate: '40000'}, quality, bitrate).bitrate, bitrate);
+    assert.equal(macProfile(video, {crispRate: '40000'}, quality).bitrate, bitrate);
   }
 });
 
 test('native player opens full screen with hardware decode and desktop mouse mapping', () => {
-  const args = streamArgs({host:'192.168.1.64',port:48989,fps:120,bitrate:12000});
+  const args = streamArgs(macProfile({ host: '192.168.1.64', port: 48989 }, {}, 'balanced'));
   assert.deepEqual(args.slice(0,3), ['stream','192.168.1.64:48989','Desktop']);
   for (const [flag, value] of [['--display-mode','fullscreen'],['--video-decoder','hardware'],['--fps','120']]) {
     assert.equal(args[args.indexOf(flag)+1], value);
@@ -51,14 +53,16 @@ test("uses the home address when it answers, else the Tailscale fallback, and ma
     const calls = [], spawned = [];
     const child = new EventEmitter(); child.stderr = new EventEmitter();
     const session = new NativeVideoSession({ executable: process.execPath,
-      profile: { host: '192.168.1.64', fallbackHost: '100.108.42.59', port: 48989 },
+      profile: macProfile({ host: '192.168.1.64', fallbackHost: '100.108.42.59', port: 48989 }, {}, 'low'),
       probe: async () => home,
-      exec: async (_cmd, args) => { calls.push(args.join(' ')); return args[0] === 'export' ? prefs : ''; },
+      exec: async (_cmd, args) => { calls.push(args.join(' ')); return home ? prefs : prefs + '<key>NSApplicationUpdateCycleEnabled</key>\n<false/>'; },
       spawnProcess: (_exe, args) => { spawned.push(args[1]); queueMicrotask(() => child.emit('spawn')); return child; } });
     await session.start();
     assert.equal(spawned[0], `${expected}:48989`);
-    assert.ok(calls.includes(`write com.moonlight-stream.Moonlight hosts.1.localaddress -string ${expected}`));
-    assert.ok(calls.includes('write com.moonlight-stream.Moonlight NSApplicationUpdateCycleEnabled -bool false'));
+    assert.deepEqual(calls.filter(s => s.startsWith('write ')).sort(), home ? [
+      'write com.moonlight-stream.Moonlight NSApplicationUpdateCycleEnabled -bool false',
+      `write com.moonlight-stream.Moonlight hosts.1.localaddress -string ${expected}`
+    ] : []);
   }
 });
 
@@ -66,7 +70,7 @@ test('shutdown waits for process exit before allowing replacement', async () => 
   const child = new EventEmitter(); child.stderr = new EventEmitter();
   let signal;
   child.kill = value => { signal = value; };
-  const session = new NativeVideoSession({ executable:process.execPath, profile:{host:'192.168.1.64'}, exec:quiet,
+  const session = new NativeVideoSession({ executable:process.execPath, profile:macProfile({host:'192.168.1.64'}, {}, 'balanced'), exec:quiet,
     spawnProcess:() => { queueMicrotask(() => child.emit('spawn')); return child; } });
   await session.start();
   let stopped = false;
@@ -79,7 +83,7 @@ test('shutdown waits for process exit before allowing replacement', async () => 
 
 test('closing stream reports closure and permits reopening without a phantom session', async () => {
   const child = new EventEmitter(); child.stderr = new EventEmitter();
-  const session = new NativeVideoSession({executable:process.execPath,profile:{host:'192.168.1.64'},exec:quiet,
+  const session = new NativeVideoSession({executable:process.execPath,profile:macProfile({host:'192.168.1.64'}, {}, 'balanced'),exec:quiet,
     spawnProcess:() => {queueMicrotask(() => child.emit('spawn'));return child;}});
   let status; session.on('status', value => {status=value;});
   await session.start(); child.emit('close',0);
