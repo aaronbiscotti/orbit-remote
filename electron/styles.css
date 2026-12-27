@@ -878,35 +878,48 @@ select {
   background: var(--bg);
 }
 
-.session-header {
-  min-height: 44px;
-  padding: 6px 14px;
-  background: var(--bg);
-  border-bottom: 1px solid var(--border);
+.session-header, .session-footer {
   display: flex;
   align-items: center;
+  flex: none;
   justify-content: space-between;
-  gap: 6px 10px;
-  flex-wrap: wrap;
+  gap: 12px;
 }
 
-.session-title {
-  font-size: 13.5px;
-  font-weight: 500;
-  max-width: 24vw;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.session-header {
+  padding: 0 16px 10px 10px;
+  border-bottom: 1px solid var(--border);
 }
 
-/* Keep the management tabs together in the compact manager window. */
-@media (max-width: 820px) {
-  .session-header .pill-tabs {
-    order: 1;
-    width: 100%;
-    justify-content: center;
-  }
+.session-device {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 600;
 }
+
+#disconnectBtn, #streamDetailsBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: #b6b6bb;
+  height: 30px;
+  border-radius: 7px;
+}
+
+.session-header .pill-tabs { gap: 0; }
+.session-tab { padding: 0 clamp(8px, 1.6vw, 14px); }
+.session-shell :focus-visible { outline: 2px solid var(--accent-hover); outline-offset: 3px; }
+
+.session-footer {
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+}
+
+#sasBtn { margin-left: auto; color: #ceced1; background: var(--card); }
+#sasBtn:hover { background: var(--pill); }
+#streamDetailsBtn { padding: 0 10px; font-size: 12.5px; }
 
 .sh-select {
   height: 28px;
@@ -939,7 +952,6 @@ select {
 }
 
 .desktop-panel > * { flex: none; }
-.monitor-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
 
 .desktop-panel h2 {
   font-size: 16px;
@@ -949,6 +961,111 @@ select {
 .desktop-panel p {
   max-width: 500px;
 }
+
+#streamHeading { font-size: 22px; letter-spacing: -0.025em; }
+#externalStreamStatus { margin-top: -7px; color: #ababaf; overflow-wrap: anywhere; }
+
+.monitor-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.monitor-actions .accent-pill-btn kbd { display: none; }
+
+.monitor-choice {
+  display: grid;
+  align-items: center;
+  gap: 0 9px;
+  margin: 0 clamp(8px, 2vw, 20px);
+  padding: 8px 0;
+  background: none;
+  border: 0;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.monitor-choice span { justify-self: end; }
+.monitor-choice kbd { justify-self: start; }
+
+/* The two wallpapers identify the buttons without showing private desktop content. */
+.monitor-choice::before {
+  content: "";
+  grid-area: 1 / 1 / 2 / 3;
+  width: min(30vw, 34vh, 232px);
+  aspect-ratio: 1.65;
+  border: 4px solid #08090b;
+  border-radius: 10px;
+  outline: 1px solid #535459;
+  background:
+    radial-gradient(ellipse 94% 94% at 102% 136%, #14173c 39%, #272c98 77%, #8098ff 99%, transparent 100%),
+    radial-gradient(ellipse 103% 107% at 7% 150%, #0c2254 50%, #1256c6 76%, #57d3f8 99%, transparent 100%),
+    radial-gradient(ellipse 104% 112% at 95% -32%, #10217c 36%, #2569e2 75%, #74dfff 99%, transparent 100%),
+    linear-gradient(140deg, #173594, #41baff 45%, #a6f1ff 70%, #596ce9);
+  box-shadow: 0 10px 22px #0006;
+  transition: outline-color 140ms ease, box-shadow 140ms ease;
+}
+
+#openSecondSpace::before {
+  background:
+    radial-gradient(ellipse 108% 92% at -9% 129%, #28164b 44%, #662fb4 79%, #e793fc 99%, transparent 100%),
+    radial-gradient(ellipse 98% 109% at 98% 144%, #321e67 41%, #aa3a98 77%, #ffb495 99%, transparent 100%),
+    radial-gradient(ellipse 105% 114% at 1% -42%, #5427a4 30%, #ad57d7 70%, #ff98ba 99%, transparent 100%),
+    linear-gradient(45deg, #ee7fcd, #ffbc98 54%, #ee6c88 85%, #af4cb8);
+}
+
+.monitor-choice::after {
+  content: "";
+  grid-area: 2 / 1 / 3 / 3;
+  justify-self: center;
+  width: 27%;
+  height: 18px;
+  margin: 1px 0 15px;
+  background: linear-gradient(#38383d, #737479 72%, #a5a5a9 84%, #505155);
+  clip-path: polygon(26% 0, 74% 0, 77% 72%, 100% 86%, 100% 100%, 0 100%, 0 86%, 23% 72%);
+}
+
+.monitor-choice:hover::before, .monitor-choice:focus-visible::before {
+  outline-color: #79baff;
+  box-shadow: 0 0 0 3px #2587ff50, 0 8px 28px #0008;
+}
+
+.monitor-choice:active { opacity: 0.8; }
+
+.session-shell kbd {
+  font: 500 12px var(--font-sans);
+  letter-spacing: 0.05em;
+  border-radius: 5px;
+  padding: 2px 6px;
+  color: #c7c7cd;
+  background: var(--pill);
+  border: 1px solid #373739;
+}
+
+#streamDetails {
+  margin: auto;
+  width: min(380px, 92vw);
+  max-height: 90vh;
+  padding: 14px 20px 18px;
+  border: 1px solid #373737;
+  border-radius: var(--radius-card);
+  box-shadow: 0 14px 56px #0009;
+  background: var(--card);
+  color: var(--fg);
+  font-size: 13px;
+}
+
+#streamDetails::backdrop { background: #0008; }
+#streamDetails .sh-btn-icon { font-size: 17px; }
+#streamDetails p { margin-top: 10px; color: #b6b6bb; font-size: 12.5px; }
+#currentStreamProfile { border-top: 1px solid #383838; padding-top: 12px; }
+.key-row { display: flex; justify-content: space-between; align-items: center; min-height: 32px; }
 
 .footer-muted {
   font-size: 12.5px;

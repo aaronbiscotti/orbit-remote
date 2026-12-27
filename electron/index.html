@@ -304,28 +304,20 @@
   <!-- ACTIVE REMOTE SESSION                                                -->
   <div id="sessionView" class="session-shell hidden">
     <header class="session-header">
-      <div class="row-gap-sm">
-        <button id="disconnectBtn" class="soft-pill-btn sh-btn-sm">
-          ← Back
+      <div class="session-device">
+        <button id="disconnectBtn" class="sh-btn-icon" title="Disconnect and go back" aria-label="Disconnect and go back">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M15 5l-7 7 7 7"/>
+          </svg>
         </button>
-        <span id="headerTitle" class="session-title">Remote PC</span>
+        <span id="headerTitle" class="truncate">Remote PC</span>
       </div>
-
-      <div class="pill-tabs">
+      <nav class="pill-tabs" aria-label="Remote session">
         <button class="pill-tab session-tab active" data-tab="desktop">Desktop</button>
         <button class="pill-tab session-tab" data-tab="terminal">Terminal</button>
         <button class="pill-tab session-tab" data-tab="files">Files</button>
         <button class="pill-tab session-tab" data-tab="processes">Processes</button>
-      </div>
-
-      <div class="row-gap-sm">
-        <select id="sessionQualitySelect" class="sh-select mac-only hidden" aria-label="Stream quality">
-          <option value="crisp">Crisp</option>
-          <option value="balanced">Balanced</option>
-          <option value="low">Low Data</option>
-        </select>
-        <button id="sasBtn" class="soft-pill-btn sh-btn-sm">Ctrl+Alt+Del</button>
-      </div>
+      </nav>
     </header>
 
     <!-- Tab 1: Desktop -->
@@ -341,18 +333,17 @@
       <div id="externalStreamPanel" class="desktop-panel hidden">
         <h2 id="streamHeading">Desktop in its own window</h2>
         <p id="externalStreamStatus" role="status">Opening stream window…</p>
-        <p id="currentStreamProfile" class="footer-muted"></p>
-        <p id="nextStreamHint" class="footer-muted hidden">Your changes will apply next time you open the stream.</p>
         <div class="monitor-actions">
-          <button id="openStreamWindowBtn" class="accent-pill-btn">Open stream window</button>
-          <button id="openSecondSpace" class="accent-pill-btn hidden">Monitor 2</button>
+          <button id="openStreamWindowBtn" class="accent-pill-btn">
+            <span id="streamActionLabel">Open stream window</span>
+            <kbd aria-hidden="true">⌥1</kbd>
+          </button>
+          <button id="openSecondSpace" class="monitor-choice hidden">
+            <span>Monitor 2</span> <kbd aria-hidden="true">⌥2</kbd>
+          </button>
           <button id="useSingleWindow" class="soft-pill-btn hidden">Open Moonlight instead</button>
         </div>
-        <p id="spacesHelp" class="footer-muted hidden">Swipe between Spaces or press Option + 1 / 2. Hold Control + Option + Shift and press M for game mouse or S for performance. Esc releases the mouse. Close either monitor to end both.</p>
-        <p class="footer-muted"><span id="streamShortcutHint"></span> Change both in Settings.</p>
-        <p class="footer-muted" id="moonlightKeys">Hold Control + Option + Shift. X toggles the window, D minimizes it and F1 / F2 switch PC displays. Add Fn for media keys.</p>
-        <p class="footer-muted" id="moonlightStats">With the same modifiers, M switches between game and desktop mouse, C toggles the local pointer, N toggles the PC pointer and S shows performance.</p>
-        <p class="footer-muted">Files and Terminal stay here in Orbit.</p>
+        <p id="nextStreamHint" class="footer-muted hidden" role="status">Changes apply when you reopen the stream.</p>
       </div>
     </div>
 
@@ -422,6 +413,50 @@
         </div>
       </div>
     </div>
+
+    <footer class="session-footer">
+      <div id="streamTools" class="row-gap-sm mac-only hidden">
+        <select id="sessionQualitySelect" class="sh-select" aria-label="Stream quality" title="Stream quality">
+          <option value="crisp">Crisp</option>
+          <option value="balanced">Balanced</option>
+          <option value="low">Low Data</option>
+        </select>
+        <button id="streamDetailsBtn" popovertarget="streamDetails" class="sh-btn-icon hidden">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true">
+            <rect x="2" y="5" width="20" height="14" rx="3" stroke-width="1.6"/>
+            <path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M9 15h6" stroke-width="1.8"/>
+          </svg>
+          Shortcuts &amp; details
+        </button>
+      </div>
+      <button id="sasBtn" class="soft-pill-btn sh-btn-sm">Ctrl+Alt+Del</button>
+    </footer>
+
+    <section id="streamDetails" popover aria-labelledby="detailsTitle">
+      <div class="popover-head">
+        <h2 id="detailsTitle" class="popover-title">Keyboard shortcuts</h2>
+        <button popovertarget="streamDetails" popovertargetaction="hide" class="sh-btn-icon" aria-label="Close details">×</button>
+      </div>
+      <div class="key-row">Return to Orbit <kbd id="releaseKeys"></kbd></div>
+      <div class="key-row">Close stream <kbd id="closeKeys"></kbd></div>
+      <div class="key-row">Toggle game mouse <kbd>⌃⌥⇧M</kbd></div>
+      <div class="key-row">Show performance <kbd>⌃⌥⇧S</kbd></div>
+      <div id="spacesHelp" class="hidden">
+        <div class="key-row">Release mouse <kbd>Esc</kbd></div>
+        <div class="key-row">Switch monitors <kbd>⌥1 / ⌥2</kbd></div>
+        <p>You can also swipe between Spaces. The other monitor keeps its last frame. Closing either window closes both.</p>
+      </div>
+      <div id="moonlightKeys">
+        <div class="key-row">Toggle window <kbd>⌃⌥⇧X</kbd></div>
+        <div class="key-row">Minimize <kbd>⌃⌥⇧D</kbd></div>
+        <div class="key-row">Switch displays <kbd>⌃⌥⇧F1 / F2</kbd></div>
+        <div class="key-row">Toggle local pointer <kbd>⌃⌥⇧C</kbd></div>
+        <div class="key-row">Toggle PC pointer <kbd>⌃⌥⇧N</kbd></div>
+        <p>Add Fn if your function keys control media.</p>
+      </div>
+      <p>Change the return and close shortcuts in Settings.</p>
+      <p id="currentStreamProfile"></p>
+    </section>
   </div>
 
   <!-- Pairing PIN Modal -->

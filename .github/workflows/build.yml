@@ -65,6 +65,10 @@ jobs:
         run: |
           npm test
           npm run test:spaces:mac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Orbit-Desktop-Preview
+          path: dist/orbit-desktop.png
       - name: Build Apple Silicon Electron Installer (.dmg & .zip)
         run: npm run dist:mac
       - name: Check the packaged video engine

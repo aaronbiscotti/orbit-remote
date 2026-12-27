@@ -16,7 +16,7 @@ function element(hidden = false) {
     },
     click() { if (!this.disabled) this.dispatchEvent(new Event('click')); },
     appendChild() {}, append(text) { this.textContent = (this.textContent || '') + text; },
-    focus() {}, options: [{}]
+    focus() {}, togglePopover(open) { this.open = open; }, options: [{}]
   });
 }
 
@@ -51,6 +51,7 @@ async function manager(t, isWindows, overrides) {
     button.click();
     await settle();
     assert.ok(button.classList.contains('active'));
+    assert.equal(button.ariaPressed, 'true');
   };
   return { window, document, nodes, click, tab, tabs };
 }
@@ -138,14 +139,18 @@ test('a Mac without a GPU profile can use controls before explicitly opening Moo
 test('a saved Two Mac Spaces profile can launch before control discovery finishes', async t => {
   const pc = { address: 'gpu.test', paired: true, online: null, canTryVideo: true };
   const macStream = { windowMode: 'spaces', streamSize: '720p60' };
-  let discoveries = 0, finish;
+  let discoveries = 0, finish, status;
+  const focused = [];
+  const streamShortcuts = { release: 'Control+Alt+X', close: 'Shift+Command+Q' };
   const { nodes, click } = await manager(t, false, {
-    getAppInfo: async () => ({ isWindows: false, clientConfig: { macStream, computers: [pc], qualityMode: 'low' } }),
+    getAppInfo: async () => ({ isWindows: false, clientConfig: { macStream, streamShortcuts, computers: [pc], qualityMode: 'low' } }),
     listPcs() {
       discoveries++;
       return new Promise(resolve => { finish = resolve; });
     },
     connectToPc: async address => ({ videoAvailable: address === pc.address }),
+    onVideoStatus(fn) { status = fn; },
+    focusVideo: async index => { focused.push(index); return { running: true, focused: true }; },
     startVideo: async ({ singleWindow }) => ({ spaces: !singleWindow, requested: { resolution: '1280x720', fps: 60, kbps: 4000 } }),
     disconnectSession: async () => {}
   });
@@ -155,6 +160,19 @@ test('a saved Two Mac Spaces profile can launch before control discovery finishe
   await click('Try video');
   assert.equal(nodes.streamHeading.textContent, 'Two Mac Spaces');
   assert.match(nodes.currentStreamProfile.textContent, /1280x720 · 60 fps · 4 Mbps/);
+  assert.equal(nodes.streamDetailsBtn.classList.contains('hidden'), false);
+  assert.equal(nodes.releaseKeys.textContent, '⌃⌥X');
+  assert.equal(nodes.closeKeys.textContent, '⇧⌘Q');
+  nodes.openStreamWindowBtn.click();
+  nodes.openSecondSpace.click();
+  assert.deepEqual(focused, [0, 1]);
+  nodes.streamDetails.togglePopover(true);
+  status({ type: 'closed', message: 'Stream ended' });
+  assert.equal(nodes.streamDetails.open, false);
+  assert.equal(nodes.currentStreamProfile.textContent, '');
+  assert.ok(nodes.openSecondSpace.classList.contains('hidden'));
+  assert.equal(nodes.useSingleWindow.classList.contains('hidden'), false);
+  assert.equal(nodes.externalStreamStatus.textContent, 'Stream ended');
   finish([{ ...pc, online: true, canTryVideo: false }]);
   await settle();
   nodes.disconnectBtn.click();

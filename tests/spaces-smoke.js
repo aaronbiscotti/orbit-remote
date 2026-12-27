@@ -118,6 +118,65 @@ async function run() {
     await session.stop();
   }
 }
+// Use the real manager and preload with a sample PC. No saved profiles or network.
+async function checkDesktop() {
+  const pc = { address: 'studio.test', name: 'Studio PC', paired: true, online: true };
+  const streamShortcuts = { release: 'Control+Alt+Shift+Z', close: 'Control+Alt+Shift+Q' };
+  ipcMain.handle('app:info', () => ({ clientConfig: {
+    computers: [pc], qualityMode: 'balanced', macStream: { windowMode: 'spaces' }, streamShortcuts
+  } }));
+  ipcMain.handle('client:list-pcs', () => [pc]);
+  ipcMain.handle('client:connect', () => ({ videoAvailable: true }));
+  ipcMain.handle('video:start', () => ({ spaces: true, requested: {
+    resolution: '2560x1440', fps: 120, kbps: 12000, codec: 'HEVC', route: 'Fallback address'
+  } }));
+  const win = new BrowserWindow({
+    width: 680, height: 640, frame: false, titleBarStyle: 'hidden',
+    webPreferences: { preload: require.resolve('../electron/preload.js') }
+  });
+  const evaluate = script => win.webContents.executeJavaScript(script);
+  try {
+    await win.loadFile(require.resolve('../electron/index.html'));
+    await until(() => evaluate('!!document.querySelector("#pcCardsGrid .accent-pill-btn")'), 'Missing Connect');
+    await evaluate('document.querySelector("#pcCardsGrid .accent-pill-btn").click()');
+    await until(() => evaluate('document.querySelector("#openSecondSpace").checkVisibility()'), 'Missing Monitor 2');
+    for (const [width, height] of [[680, 640], [500, 480]]) {
+      win.setContentSize(width, height);
+      await until(() => evaluate(`innerWidth === ${width} && innerHeight === ${height}`), 'Window resize failed');
+      const layout = await evaluate(`(() => {
+        const buttons = ['#openStreamWindowBtn', '#openSecondSpace', '#streamDetailsBtn', '#sessionQualitySelect', '#sasBtn']
+          .map(selector => document.querySelector(selector));
+        if (buttons.some(button => !button.checkVisibility() || button.disabled)) return false;
+        const [a, b] = buttons.map(button => button.getBoundingClientRect());
+        const panel = document.querySelector('#externalStreamPanel');
+        return a.top === b.top && a.right <= b.left && panel.scrollHeight <= panel.clientHeight &&
+          ['.session-header', '.session-footer', '#externalStreamPanel'].every(selector => {
+            const el = document.querySelector(selector);
+            return el.scrollWidth <= el.clientWidth;
+          });
+      })()`);
+      assert.ok(layout, 'Monitor controls clipped at ' + width);
+      if (width === 680) {
+        const image = await win.webContents.capturePage();
+        const fs = require('node:fs');
+        fs.mkdirSync('dist', { recursive: true });
+        fs.writeFileSync('dist/orbit-desktop.png', image.toPNG());
+      }
+      assert.equal(await evaluate(`(() => {
+        const details = document.querySelector('#streamDetails');
+        document.querySelector('#streamDetailsBtn').click();
+        const visible = details.matches(':popover-open') && details.innerText.includes('Fallback address') &&
+          details.innerText.includes('Release mouse') && !details.innerText.includes('Minimize');
+        details.querySelector('button').click();
+        return visible && !details.matches(':popover-open');
+      })()`), true);
+    }
+    console.log('PASS: Desktop controls and stream details at 680x640 and 500x480.');
+  } finally {
+    win.destroy();
+  }
+}
+
 app.on('window-all-closed', () => {});
 setTimeout(() => { console.error('Mac Spaces smoke timed out'); app.exit(1); }, 55000);
-app.whenReady().then(run).then(() => app.exit(0), err => { console.error(err); app.exit(1); });
+app.whenReady().then(run).then(checkDesktop).then(() => app.exit(0), err => { console.error(err); app.exit(1); });

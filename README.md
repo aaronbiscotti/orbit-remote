@@ -24,13 +24,13 @@ This mode uses the Mac’s existing **Orbit GPU pairing** and two cached PC disp
 
 ### Playtesting on Wi-Fi
 
-If the stream stutters on **Low Data**, choose **Settings → Video size & fps → 720p · 60** as well. Close both stream windows and reopen the connection. The requested profile should show **1280×720, 60 fps, 4 Mbps**. Low Data at 1080p or 1440p still targets 6 Mbps and preserves the selected frame rate. A lower resolution can make small text harder to read.
+If the stream stutters on **Low Data**, choose **Settings → Video size & fps → 720p · 60** as well. Close both stream windows and reopen the connection. Open **Shortcuts & details** at the bottom of Orbit. The requested profile should show **1280×720, 60 fps, 4 Mbps**. Low Data at 1080p or 1440p still targets 6 Mbps and preserves the selected frame rate. A lower resolution can make small text harder to read.
 
 Use **Control + Option + Shift + M** for game mouse input once the monitor is live. Switching monitors or returning to the desktop releases capture.
 
 Press **Control + Option + Shift + S** while turning the camera in the same scene. Compare frame rate, round trip, jitter and decode time. A question mark means no network sample has arrived yet. These timings do not measure total input delay. If the connection is stable, compare **1080p · 60** on **Balanced** (12 Mbps) for sharper text.
 
-The stream panel shows which saved address answered. With Tailscale, run `tailscale ping PC_NAME` on your Mac to see whether the connection becomes direct after the first few probes. A fallback address alone does not tell you if traffic is relayed.
+**Shortcuts & details** shows which saved address answered. With Tailscale, run `tailscale ping PC_NAME` on your Mac to see whether the connection becomes direct after the first few probes. A fallback address alone does not tell you if traffic is relayed.
 
 Saved GPU-paired PCs with cached displays show **Try video** during discovery and when Orbit control is offline. Files, Terminal and Processes still need the management service. Orbit checks for updates outside remote sessions and cancels an active update download when you connect.
 
@@ -38,7 +38,7 @@ Saved GPU-paired PCs with cached displays show **Try video** during discovery an
 
 On a paired PC with GPU streaming, Orbit opens the Desktop in Moonlight. In Orbit Settings, choose **Mac window** for a resizable window with the system title bar. Select **Always local** to keep macOS shortcuts such as Command-Tab even in full screen. This also changes how Command reaches the PC.
 
-Orbit starts with its existing 1080p and full-screen defaults. Pick 1440p for a 2560×1440 desktop. Try the 25 Mbps Crisp target before moving to 40 Mbps. The host and network determine the available bitrate. The stream panel shows the requested profile. Hold Control + Option + Shift and press S in Moonlight to see actual performance.
+Orbit starts with its existing 1080p and full-screen defaults. Pick 1440p for a 2560×1440 desktop. Try the 25 Mbps Crisp target before moving to 40 Mbps. The host and network determine the available bitrate. Open **Shortcuts & details** for the requested profile. Hold Control + Option + Shift and press S in Moonlight to see actual performance.
 
 Changes to video settings apply the next time Moonlight opens. **Open stream window** brings an existing player forward. Close the player first if you want to start a new stream.
 

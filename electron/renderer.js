@@ -407,7 +407,7 @@
     for (const panel of ['connectingPanel', 'controlOnlyPanel', 'externalStreamPanel']) {
       $(panel).classList.toggle('hidden', panel !== id);
     }
-    $('sessionQualitySelect').classList.toggle('hidden', id !== 'externalStreamPanel');
+    $('streamTools').classList.toggle('hidden', id !== 'externalStreamPanel');
   }
 
   async function startSession(address, label) {
@@ -417,6 +417,7 @@
     $('homeShell').classList.add('hidden');
     $('sessionView').classList.remove('hidden');
     $('headerTitle').textContent = label;
+    $('headerTitle').title = label;
     showDesktopPanel('connectingPanel');
     showSessionTab('desktop');
     setControlsEnabled(false);
@@ -439,38 +440,41 @@
     document.querySelectorAll('.session-tab').forEach(btn => { btn.disabled = !enabled; });
   }
 
-  function streamControls(spaces, fallback = false) {
+  function streamControls({ spaces = false, requested } = {}, fallback = false) {
     $('streamHeading').textContent = spaces ? 'Two Mac Spaces' : 'Desktop in its own window';
-    $('openStreamWindowBtn').textContent = spaces ? 'Monitor 1' : 'Open stream window';
+    $('streamActionLabel').textContent = spaces ? 'Monitor 1' : 'Open stream window';
+    $('openStreamWindowBtn').className = spaces ? 'monitor-choice' : 'accent-pill-btn';
     $('openSecondSpace').classList.toggle('hidden', !spaces);
     $('useSingleWindow').classList.toggle('hidden', !fallback);
     $('spacesHelp').classList.toggle('hidden', !spaces);
-    $('moonlightKeys').classList.toggle('hidden', spaces || fallback);
-    $('moonlightStats').classList.toggle('hidden', spaces || fallback);
+    $('moonlightKeys').classList.toggle('hidden', spaces);
+    $('streamDetailsBtn').classList.toggle('hidden', !requested);
+    if (!requested) $('streamDetails').togglePopover(false);
+    $('currentStreamProfile').textContent = requested ? 'Requested ' + [
+      requested.resolution, requested.fps + ' fps', requested.kbps / 1000 + ' Mbps',
+      requested.codec, requested.route
+    ].filter(Boolean).join(' · ') : '';
   }
 
   async function startGpuVideo(singleWindow = false) {
     const generation = sessionGeneration;
     showDesktopPanel('externalStreamPanel');
-    $('currentStreamProfile').textContent = '';
     $('externalStreamStatus').textContent = 'Opening stream window…';
-    streamControls(false);
+    streamControls();
     let info;
     try {
       info = await orbit.startVideo({ singleWindow });
     } catch (error) {
       if (generation !== sessionGeneration) return;
-      streamControls(false, !singleWindow && $('windowMode').value === 'spaces');
+      streamControls({}, !singleWindow && $('windowMode').value === 'spaces');
       $('externalStreamStatus').textContent = error.message;
       return;
     }
     if (generation !== sessionGeneration) return;
-    const { spaces, requested } = info;
-    streamControls(spaces);
-    $('externalStreamStatus').textContent = spaces
-      ? 'Open a monitor to make it live. The other keeps its last frame.'
+    streamControls(info);
+    $('externalStreamStatus').textContent = info.spaces
+      ? 'Choose a monitor to bring it forward.'
       : 'Your desktop opens in a separate Moonlight window.';
-    $('currentStreamProfile').textContent = 'Requested ' + [requested.resolution, requested.fps + ' fps', requested.kbps / 1000 + ' Mbps', requested.codec, requested.route].filter(Boolean).join(' · ');
     $('nextStreamHint').classList.add('hidden');
   }
 
@@ -492,14 +496,14 @@
   $('useSingleWindow').addEventListener('click', () => openStream(0, true));
   orbit.onVideoStatus(status => {
     if (inSession && status.type === 'closed') {
-      streamControls(false, hasVideoProfile && $('windowMode').value === 'spaces');
+      streamControls({}, hasVideoProfile && $('windowMode').value === 'spaces');
       $('externalStreamStatus').textContent = status.message;
-      $('currentStreamProfile').textContent = '';
     }
   });
 
   function exitSessionUi(refresh = true) {
     sessionGeneration++;
+    $('streamDetails').togglePopover(false);
     tabRequest++;
     inSession = false;
     hasVideoProfile = false;
@@ -536,7 +540,9 @@
 
   function showSessionTab(tabName) {
     document.querySelectorAll('.session-tab').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.tab === tabName);
+      const active = btn.dataset.tab === tabName;
+      btn.classList.toggle('active', active);
+      btn.ariaPressed = String(active);
     });
     $('tabDesktop').classList.toggle('hidden', tabName !== 'desktop');
     $('tabTerminal').classList.toggle('hidden', tabName !== 'terminal');
@@ -763,7 +769,8 @@
     recordingShortcut = null;
     const keys = (action) => OrbitShortcuts.formatAccelerator(streamShortcuts[action]);
     document.querySelectorAll('.shortcut-btn').forEach((btn) => { btn.textContent = keys(btn.dataset.shortcut); });
-    $('streamShortcutHint').textContent = `${keys('release')} brings you back to your Mac and ${keys('close')} closes the stream.`;
+    $('releaseKeys').textContent = keys('release');
+    $('closeKeys').textContent = keys('close');
   }
   document.querySelectorAll('.shortcut-btn').forEach((btn) => btn.addEventListener('click', () => {
     showStreamShortcuts();
