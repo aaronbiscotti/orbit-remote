@@ -141,6 +141,7 @@ test('a saved Two Mac Spaces profile can launch before control discovery finishe
   const macStream = { windowMode: 'spaces', streamSize: '720p60' };
   let discoveries = 0, finish, status;
   const focused = [];
+  const launch = Promise.withResolvers();
   const streamShortcuts = { release: 'Control+Alt+X', close: 'Shift+Command+Q' };
   const { nodes, click } = await manager(t, false, {
     getAppInfo: async () => ({ isWindows: false, clientConfig: { macStream, streamShortcuts, computers: [pc], qualityMode: 'low' } }),
@@ -151,13 +152,17 @@ test('a saved Two Mac Spaces profile can launch before control discovery finishe
     connectToPc: async address => ({ videoAvailable: address === pc.address }),
     onVideoStatus(fn) { status = fn; },
     focusVideo: async index => { focused.push(index); return { running: true, focused: true }; },
-    startVideo: async ({ singleWindow }) => ({ spaces: !singleWindow, requested: { resolution: '1280x720', fps: 60, kbps: 4000 } }),
+    startVideo: () => launch.promise,
     disconnectSession: async () => {}
   });
   assert.equal(nodes.streamSize.value, '720p60');
   assert.equal(nodes.sessionQualitySelect.value, 'low');
   nodes.refreshPcsBtn.click();
   await click('Try video');
+  assert.equal(nodes.connectingPanel.textContent, 'Opening Two Mac Spaces…');
+  assert.ok(nodes.externalStreamPanel.classList.contains('hidden'));
+  launch.resolve({ spaces: true, requested: { resolution: '1280x720', fps: 60, kbps: 4000 } });
+  await settle();
   assert.equal(nodes.streamHeading.textContent, 'Two Mac Spaces');
   assert.match(nodes.currentStreamProfile.textContent, /1280x720 · 60 fps · 4 Mbps/);
   assert.equal(nodes.streamDetailsBtn.classList.contains('hidden'), false);

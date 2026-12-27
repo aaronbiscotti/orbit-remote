@@ -418,6 +418,7 @@
     $('sessionView').classList.remove('hidden');
     $('headerTitle').textContent = label;
     $('headerTitle').title = label;
+    $('connectingPanel').textContent = 'Connecting to PC…';
     showDesktopPanel('connectingPanel');
     showSessionTab('desktop');
     setControlsEnabled(false);
@@ -440,9 +441,10 @@
     document.querySelectorAll('.session-tab').forEach(btn => { btn.disabled = !enabled; });
   }
 
-  function streamControls({ spaces = false, requested } = {}, fallback = false) {
-    $('streamHeading').textContent = spaces ? 'Two Mac Spaces' : 'Desktop in its own window';
-    $('streamActionLabel').textContent = spaces ? 'Monitor 1' : 'Open stream window';
+  function streamControls({ spaces = false, requested }, fallback = false) {
+    showDesktopPanel('externalStreamPanel');
+    $('streamHeading').textContent = spaces ? 'Two Mac Spaces' : requested ? 'Moonlight' : 'Stream unavailable';
+    $('streamActionLabel').textContent = spaces ? 'Monitor 1' : requested ? 'Open stream window' : 'Try again';
     $('openStreamWindowBtn').className = spaces ? 'monitor-choice' : 'accent-pill-btn';
     $('openSecondSpace').classList.toggle('hidden', !spaces);
     $('useSingleWindow').classList.toggle('hidden', !fallback);
@@ -458,15 +460,15 @@
 
   async function startGpuVideo(singleWindow = false) {
     const generation = sessionGeneration;
-    showDesktopPanel('externalStreamPanel');
-    $('externalStreamStatus').textContent = 'Opening stream window…';
-    streamControls();
+    const spaces = !singleWindow && $('windowMode').value === 'spaces';
+    $('connectingPanel').textContent = spaces ? 'Opening Two Mac Spaces…' : 'Opening Moonlight…';
+    showDesktopPanel('connectingPanel');
     let info;
     try {
       info = await orbit.startVideo({ singleWindow });
     } catch (error) {
       if (generation !== sessionGeneration) return;
-      streamControls({}, !singleWindow && $('windowMode').value === 'spaces');
+      streamControls({}, spaces);
       $('externalStreamStatus').textContent = error.message;
       return;
     }

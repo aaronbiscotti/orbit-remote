@@ -143,21 +143,29 @@ async function checkDesktop() {
     for (const [width, height] of [[680, 640], [500, 480]]) {
       win.setContentSize(width, height);
       await until(() => evaluate(`innerWidth === ${width} && innerHeight === ${height}`), 'Window resize failed');
-      const layout = await evaluate(`(() => {
+      const screens = await evaluate(`(() => {
         const buttons = ['#openStreamWindowBtn', '#openSecondSpace', '#streamDetailsBtn', '#sessionQualitySelect', '#sasBtn']
           .map(selector => document.querySelector(selector));
         if (buttons.some(button => !button.checkVisibility() || button.disabled)) return false;
         const [a, b] = buttons.map(button => button.getBoundingClientRect());
         const panel = document.querySelector('#externalStreamPanel');
-        return a.top === b.top && a.right <= b.left && panel.scrollHeight <= panel.clientHeight &&
-          ['.session-header', '.session-footer', '#externalStreamPanel'].every(selector => {
-            const el = document.querySelector(selector);
-            return el.scrollWidth <= el.clientWidth;
-          });
+        if (a.top !== b.top || a.right > b.left || panel.scrollHeight > panel.clientHeight) return false;
+        for (const el of [panel, document.querySelector('.session-header'), document.querySelector('.session-footer')]) {
+          if (el.scrollWidth > el.clientWidth) return false;
+        }
+        return [a, b].map(rect => ({
+          x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 3), width: 1, height: 1
+        }));
       })()`);
-      assert.ok(layout, 'Monitor controls clipped at ' + width);
+      assert.ok(screens, 'Monitor controls clipped at ' + width);
+      // Layout can finish before the compositor replaces the loading screen.
+      let image;
+      await until(async () => {
+        image = await win.webContents.capturePage();
+        const [left, right] = screens.map(rect => image.crop(rect).toBitmap());
+        return !left.equals(right);
+      }, 'Waiting for two distinct monitor illustrations');
       if (width === 680) {
-        const image = await win.webContents.capturePage();
         const fs = require('node:fs');
         fs.mkdirSync('dist', { recursive: true });
         fs.writeFileSync('dist/orbit-desktop.png', image.toPNG());
